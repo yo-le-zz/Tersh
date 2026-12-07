@@ -18,7 +18,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -n1)"
+VERSION="$(awk '
+  /^\[workspace.package\]/ { found=1; next }
+  /^\[/ { if (found) exit }
+  found && /^version[[:space:]]*=/ {
+    gsub(/"/, "", $3)
+    print $3
+    exit
+  }
+' Cargo.toml)"
 [ -n "$VERSION" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
