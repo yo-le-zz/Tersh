@@ -31,9 +31,14 @@ VERSION="$(awk '
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
+
 TARGET_ARGS=()
 BIN_DIR="target/release"
-if [ -n "$TARGET" ]; then TARGET_ARGS=(--target "$TARGET"); BIN_DIR="target/$TARGET/release"; fi
+
+if [ -n "$TARGET" ]; then
+  TARGET_ARGS=(--target "$TARGET")
+  BIN_DIR="target/$TARGET/release"
+fi
 
 echo "==> Tersh v$VERSION ($OS/$ARCH)"
 if [ "$SKIP_CHECKS" -eq 0 ]; then
@@ -41,8 +46,8 @@ if [ "$SKIP_CHECKS" -eq 0 ]; then
   cargo clippy --workspace --all-targets --locked -- -D warnings
   cargo test --workspace --locked
 fi
-cargo build --release --locked -p tersh "${TARGET_ARGS[@]}"
-if [ "$OS" = "linux" ]; then cargo build --release --locked -p tersh-agent "${TARGET_ARGS[@]}"; fi
+cargo build --release --locked -p tersh ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}
+if [ "$OS" = "linux" ]; then cargo build --release --locked -p tersh-agent ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}; fi
 
 DIST="dist"
 rm -rf "$DIST"; mkdir -p "$DIST"
