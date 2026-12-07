@@ -1,0 +1,15 @@
+[package]
+name = "tersh-net"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tersh-core.workspace = true
+tersh-plugin = { path = "../tersh-plugin" }
+thiserror.workspace = true
+ureq = "3"
+
+[dev-dependencies]
+tempfile = "3"

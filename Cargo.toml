@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/tersh-core", "crates/tersh-ssh", "crates/tersh-plugin", "crates/tersh-net", "crates/tersh-agent", "crates/tersh-tui"]
+
+[workspace.package]
+version = "1.0.2"
+edition = "2021"
+authors = ["yolezz"]
+license = "MIT"
+
+[workspace.dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs"] }
+directories = "6"
+sha2 = "0.11"
+zeroize = "1"
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+tersh-core = { path = "crates/tersh-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

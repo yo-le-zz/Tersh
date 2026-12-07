@@ -1,0 +1,30 @@
+//! Tersh core: configuration, data model, secrets, themes, metrics,
+//! plugin manifests and repository catalogs. No network, no UI.
+
+pub mod admin;
+pub mod agent;
+pub mod alerts;
+pub mod config;
+pub mod dircmp;
+pub mod error;
+pub mod history;
+pub mod keybindings;
+pub mod keyscan;
+pub mod keystore;
+pub mod known_hosts;
+pub mod metrics;
+pub mod model;
+pub mod paths;
+pub mod plugin;
+pub mod repo;
+pub mod ssh_config;
+pub mod theme;
+pub mod tpm;
+pub mod vault;
+pub mod version;
+
+pub use error::{Error, Result};
+pub use paths::Paths;
+
+/// Version of the plugin API exposed by this build of Tersh.
+pub const PLUGIN_API_VERSION: &str = "1.0.0";

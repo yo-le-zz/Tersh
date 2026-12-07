@@ -1,0 +1,32 @@
+# Maintainer: yolezz
+pkgname=tersh
+pkgver=1.0.2
+pkgrel=1
+pkgdesc="Terminal control center for your servers (SSH, SFTP, monitoring)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/yo-le-zz/Tersh"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP') # replace with the real checksum for each release
+
+prepare() {
+  cd "Tersh-$pkgver"
+  cargo fetch --locked
+}
+build() {
+  cd "Tersh-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --release --locked -p tersh
+}
+check() {
+  cd "Tersh-$pkgver"
+  cargo test --release --locked --workspace
+}
+package() {
+  cd "Tersh-$pkgver"
+  install -Dm755 target/release/tersh "$pkgdir/usr/bin/tersh"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

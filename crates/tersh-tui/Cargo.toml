@@ -1,0 +1,42 @@
+[package]
+name = "tersh"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tersh - a terminal control center for your servers"
+
+[[bin]]
+name = "tersh"
+path = "src/main.rs"
+
+[dependencies]
+tersh-core.workspace = true
+tersh-ssh = { path = "../tersh-ssh" }
+tersh-plugin = { path = "../tersh-plugin" }
+tersh-net = { path = "../tersh-net" }
+serde_json.workspace = true
+tokio.workspace = true
+ratatui = "0.30"
+vt100 = "0.16"
+
+[package.metadata.deb]
+maintainer = "yolezz"
+section = "utils"
+priority = "optional"
+extended-description = "Terminal UI to manage, monitor and administer remote servers over SSH: server manager, dashboard, SFTP, embedded terminal, themes."
+assets = [
+    ["target/release/tersh", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/tersh/README.md", "644"],
+    ["../../LICENSE", "usr/share/doc/tersh/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/tersh", dest = "/usr/bin/tersh", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/tersh/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/tersh/LICENSE", mode = "644", license = true },
+]
+
+[dev-dependencies]
+tempfile = "3"

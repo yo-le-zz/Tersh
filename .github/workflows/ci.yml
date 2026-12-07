@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Throw-away sshd for integration tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y openssh-server
+          sudo useradd -m -s /bin/bash tersh
+          echo "tersh:pw-test-12345" | sudo chpasswd
+          D="$RUNNER_TEMP/sshd"; mkdir -p "$D"
+          ssh-keygen -q -t ed25519 -N "" -f "$D/hk"
+          ssh-keygen -q -t ed25519 -N "" -f "$D/tk"
+          sudo mkdir -p /home/tersh/.ssh /run/sshd
+          sudo cp "$D/tk.pub" /home/tersh/.ssh/authorized_keys
+          sudo chown -R tersh:tersh /home/tersh/.ssh
+          sudo chmod 700 /home/tersh/.ssh; sudo chmod 600 /home/tersh/.ssh/authorized_keys
+          printf 'Port 2222\nListenAddress 127.0.0.1\nHostKey %s/hk\nPasswordAuthentication yes\nPubkeyAuthentication yes\nUsePAM no\nSubsystem sftp internal-sftp\n' "$D" > "$D/sshd_config"
+          sudo /usr/sbin/sshd -f "$D/sshd_config"
+          echo "TERSH_TEST_SSH_PORT=2222" >> "$GITHUB_ENV"
+          echo "TERSH_TEST_SSH_USER=tersh" >> "$GITHUB_ENV"
+          echo "TERSH_TEST_SSH_KEY=$D/tk" >> "$GITHUB_ENV"
+          echo "TERSH_TEST_SSH_PASS=pw-test-12345" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p tersh

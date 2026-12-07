@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "nord",
+      "kind": "theme",
+      "name": "Nord",
+      "version": "1.0.0",
+      "description": "Arctic, north-bluish palette",
+      "author": "yolezz",
+      "tersh": ">=1.0.0,<2.0.0",
+      "url": "https://example.org/themes/nord.toml",
+      "sha256": "REPLACE_WITH_SHA256_OF_THE_FILE",
+      "source_url": "https://example.org/themes/nord.toml"
+    }
+  ]
+}

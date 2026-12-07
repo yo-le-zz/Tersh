@@ -1,0 +1,16 @@
+[package]
+name = "tersh-ssh"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tersh-core.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+russh = "0.66"
+russh-sftp = "4"
+
+[dev-dependencies]
+tempfile = "3"
