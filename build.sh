@@ -3,6 +3,8 @@
 #   ./build.sh                 checks, release build, packages in ./dist
 #   ./build.sh --skip-checks   skip fmt/clippy/tests
 #   ./build.sh --target <triple>
+# Portable on purpose: works with Bash 3.2 (macOS default) and BSD tools (no GNU sed,
+# no empty-array expansion under `set -u`).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -12,33 +14,24 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-checks) SKIP_CHECKS=1 ;;
     --target) TARGET="${2:?--target needs a value}"; shift ;;
-    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
-VERSION="$(awk '
-  /^\[workspace.package\]/ { found=1; next }
-  /^\[/ { if (found) exit }
-  found && /^version[[:space:]]*=/ {
-    gsub(/"/, "", $3)
-    print $3
-    exit
-  }
-' Cargo.toml)"
+# Version from [workspace.package] with awk (identical on GNU and BSD awk).
+VERSION="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{split($0,a,"\""); print a[2]; exit}' Cargo.toml)"
 [ -n "$VERSION" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
-case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
-
-TARGET_ARGS=()
+case "$ARCH" in
+  x86_64|amd64) ARCH=amd64; RPMARCH=x86_64 ;;
+  aarch64|arm64) ARCH=arm64; RPMARCH=aarch64 ;;
+  *) RPMARCH="$ARCH" ;;
+esac
 BIN_DIR="target/release"
-
-if [ -n "$TARGET" ]; then
-  TARGET_ARGS=(--target "$TARGET")
-  BIN_DIR="target/$TARGET/release"
-fi
+if [ -n "$TARGET" ]; then BIN_DIR="target/$TARGET/release"; fi
 
 echo "==> Tersh v$VERSION ($OS/$ARCH)"
 if [ "$SKIP_CHECKS" -eq 0 ]; then
@@ -46,8 +39,11 @@ if [ "$SKIP_CHECKS" -eq 0 ]; then
   cargo clippy --workspace --all-targets --locked -- -D warnings
   cargo test --workspace --locked
 fi
-cargo build --release --locked -p tersh ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}
-if [ "$OS" = "linux" ]; then cargo build --release --locked -p tersh-agent ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}; fi
+# ${TARGET:+...} expands to nothing when TARGET is empty: safe with `set -u` on Bash 3.2.
+cargo build --release --locked -p tersh ${TARGET:+--target "$TARGET"}
+if [ "$OS" = "linux" ]; then
+  cargo build --release --locked -p tersh-agent ${TARGET:+--target "$TARGET"}
+fi
 
 DIST="dist"
 rm -rf "$DIST"; mkdir -p "$DIST"
@@ -62,22 +58,20 @@ tar -C "$(dirname "$STAGE")" -czf "$DIST/$NAME.tar.gz" "$NAME"
 if [ "$OS" = "linux" ]; then
   # The remote agent is distributed separately from the client.
   cp "$BIN_DIR/tersh-agent" "$DIST/tersh-agent-linux-$ARCH"
-  if command -v cargo-deb >/dev/null; then
+  if command -v cargo-deb >/dev/null 2>&1; then
     cargo deb -p tersh --no-build --no-strip ${TARGET:+--target "$TARGET"} -o "$DIST/tersh_${VERSION}_${ARCH}.deb"
   else echo "skip .deb: cargo install cargo-deb"; fi
-  if command -v cargo-generate-rpm >/dev/null; then
-    cargo generate-rpm -p crates/tersh-tui ${TARGET:+--target "$TARGET"} -o "$DIST/tersh-$VERSION-1.$( [ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64 ).rpm"
+  if command -v cargo-generate-rpm >/dev/null 2>&1; then
+    cargo generate-rpm -p crates/tersh-tui ${TARGET:+--target "$TARGET"} -o "$DIST/tersh-$VERSION-1.$RPMARCH.rpm"
   else echo "skip .rpm: cargo install cargo-generate-rpm"; fi
-  if command -v makepkg >/dev/null && [ -z "$TARGET" ]; then
-    echo "Arch: use packaging/arch/PKGBUILD (makepkg -si)"
-  fi
+  echo "Arch Linux: use packaging/arch/PKGBUILD (makepkg -si)"
 fi
 
 if [ "$OS" = "darwin" ]; then
   APP="$DIST/Tersh.app"
   mkdir -p "$APP/Contents/MacOS"
   cp "$BIN_DIR/tersh" "$APP/Contents/MacOS/tersh"
-  # The .app launches Terminal.app because Tersh is a terminal program.
+  # The .app opens Terminal.app because Tersh is a terminal program.
   cat > "$APP/Contents/MacOS/Tersh" <<LAUNCH
 #!/bin/bash
 DIR="\$(cd "\$(dirname "\$0")" && pwd)"
@@ -100,5 +94,5 @@ PLIST
   rm -rf "$APP"
 fi
 
-( cd "$DIST" && if command -v sha256sum >/dev/null; then sha256sum * > SHA256SUMS; else shasum -a 256 * > SHA256SUMS; fi )
+( cd "$DIST" && if command -v sha256sum >/dev/null 2>&1; then sha256sum * > SHA256SUMS; else shasum -a 256 * > SHA256SUMS; fi )
 echo "==> Artifacts in $DIST:"; ls -1 "$DIST"

@@ -2,7 +2,7 @@
 
 A terminal control center for your servers: manage SSH connections, watch live metrics, browse files over SFTP and open shells, from one keyboard-and-mouse driven TUI. Written in Rust.
 
-## Features (v1.0.1)
+## Features
 
 - **Servers**: groups, favorites, workspaces, search, history, `~/.ssh/config` import, automatic reconnection.
 - **Authentication**: key (with passphrase), password, SSH agent, OpenSSH certificate. Strict host key verification.
@@ -12,7 +12,8 @@ A terminal control center for your servers: manage SSH connections, watch live m
 - **Admin**: services, processes, logs, Docker, users, packages, network, storage, hardware, scheduled tasks, guided/free shell. Everything adapts to what the server has.
 - **Optional agent**: persistent metrics history, managed from Tersh ([docs/agent.md](docs/agent.md)).
 - **Secrets**: encrypted vault, optional OS keystore and TPM.
-- **Themes and plugins**: online catalogs (official + community), previews, integrity checks, permissions ([docs/plugins.md](docs/plugins.md), [docs/repositories.md](docs/repositories.md)).
+- **Plugins**: 17 built-in plugins (diagnostics, security audit, Docker, logs, SFTP tools, themes, fleet summary...) plus a documented API ([docs/bundled-plugins.md](docs/bundled-plugins.md), [docs/plugins.md](docs/plugins.md)). Online catalogs with previews, integrity checks and permissions ([docs/repositories.md](docs/repositories.md)).
+- **Themes**: 55 built-in themes: dark, light, retro, high contrast, colorblind-safe ([docs/themes.md](docs/themes.md)).
 - **Customization**: Settings screen, key bindings, command palette (`Ctrl+P`).
 
 See [docs/status.md](docs/status.md) for what has and has not been verified.
@@ -25,7 +26,7 @@ See [docs/status.md](docs/status.md) for what has and has not been verified.
 | Fedora / RPM | `sudo rpm -i tersh-<version>-1.<arch>.rpm` |
 | Arch | `cd packaging/arch && makepkg -si` |
 | Windows | `.msi` or `.zip` |
-| macOS | `.dmg` (drag `Tersh.app` to Applications) or `.tar.gz` |
+| macOS (Intel build, runs on Apple Silicon via Rosetta 2) | `.dmg` (drag `Tersh.app` to Applications) or `.tar.gz` |
 
 Update: install the newer package over the old one. Uninstall: `sudo apt remove tersh`, `sudo rpm -e tersh`, `sudo pacman -R tersh`, "Apps & features" on Windows, delete the app on macOS. User data lives in the config and data directories of your platform (`TERSH_HOME` overrides them).
 
@@ -69,6 +70,7 @@ Integration tests in `crates/tersh-ssh/tests/live.rs` run against a real OpenSSH
 - [Architecture](docs/architecture.md)
 - [Security](docs/security.md)
 - [Authentication (agent, key, password)](docs/authentication.md)
+- [Built-in plugins](docs/bundled-plugins.md)
 - [Plugins and API](docs/plugins.md)
 - [Repositories](docs/repositories.md)
 - [Remote agent](docs/agent.md)

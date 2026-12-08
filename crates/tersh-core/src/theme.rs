@@ -97,10 +97,10 @@ impl Theme {
     }
 
     pub fn builtin() -> Vec<Theme> {
-        let mk = |name: &str, c: [&str; 9]| Theme {
+        let mk = |name: &str, author: &str, c: [&str; 9]| Theme {
             name: name.into(),
             version: "1.0.0".into(),
-            author: "yolezz".into(),
+            author: author.into(),
             tersh: any_version(),
             colors: Colors {
                 background: c[0].into(),
@@ -114,9 +114,10 @@ impl Theme {
                 selection: c[8].into(),
             },
         };
-        vec![
+        let mut v = vec![
             mk(
                 "tersh-dark",
+                "yolezz",
                 [
                     "#11131a", "#d7dae0", "#5ac8fa", "#7a8194", "#7bd88f", "#f5c451", "#ff6b6b",
                     "#2b3040", "#26304a",
@@ -124,12 +125,19 @@ impl Theme {
             ),
             mk(
                 "tersh-light",
+                "yolezz",
                 [
                     "#fafafa", "#24292f", "#0969da", "#6e7781", "#1a7f37", "#9a6700", "#cf222e",
                     "#d0d7de", "#ddf4ff",
                 ],
             ),
-        ]
+        ];
+        v.extend(
+            crate::themes_data::EXTRA
+                .iter()
+                .map(|(n, a, c)| mk(n, a, *c)),
+        );
+        v
     }
 
     /// Looks a theme up among built-ins and files in `dir`.

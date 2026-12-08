@@ -1,4 +1,4 @@
-# Plugins and API (version 1.0.0)
+# Plugins and API (API version 1.0.0)
 
 A plugin is an executable started by Tersh in its own process. It talks JSON lines on stdin/stdout, so it can be written in any language and cannot touch Tersh's memory or secrets. Every request is checked against the permissions you granted before it reaches the application.
 
@@ -29,6 +29,8 @@ The first message must be `hello` (`{"id":1,"type":"hello","plugin":"<id>","api"
 | `add_admin_tool` `{name,title,command}` | ui | command proposed in the Admin shell (Ctrl+T); you still confirm each run |
 | `set_theme` `{name}` | ui | change the theme |
 | `notify` `{text}` | ui | in-app (and system) notification |
+| `list_themes` | ui | names of the available themes and the current one |
+| `show_text` `{title,text}` | ui | opens a text dialog (ignored while another dialog is open) |
 | `list_servers` | servers_read | id, name, host, port, group, connected (never secrets) |
 | `get_metrics` `{server_id}` | metrics | last snapshot and derived values |
 | `exec` `{server_id,command}` | ssh_exec (sensitive) | runs a command; destructive or privileged commands are refused |
@@ -36,6 +38,12 @@ The first message must be `hello` (`{"id":1,"type":"hello","plugin":"<id>","api"
 | `expose` `{name}` / `call` `{plugin,name,args}` | inter_plugin | expose a function; callers reach it as event `call` |
 
 Events delivered with the `events` permission: `server_connected`, `server_disconnected`, `alert`.
+
+## Built-in plugins
+
+Tersh ships with 17 plugins, see [bundled-plugins.md](bundled-plugins.md). Their manifest uses `entry = "@self"` and `args = ["--plugin", "<id>"]`: the plugin runs inside the Tersh executable itself. `@self` is only accepted with exactly those arguments.
+
+The `command` event carries the active server: `{"name":..., "server_id":..., "server_name":...}` (null when none is connected).
 
 ## Lifecycle
 

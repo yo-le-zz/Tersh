@@ -291,7 +291,8 @@ pub fn plugins_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
     } else {
         Some(app.plugin_sel)
     });
-    let title = " Plugins — Enter enable/disable · x uninstall · r restart · c catalog ";
+    let title =
+        " Plugins — Enter enable/disable · A enable all built-in · x uninstall · c catalog ";
     if list.is_empty() {
         f.render_widget(Paragraph::new("No plugin installed.\nPress 'c' to browse the catalog.\nSee docs/plugins.md to write your own.").block(block(title, p)).style(muted(p)), cols[0]);
     } else {
@@ -544,7 +545,7 @@ pub fn help_lines(app: &App) -> Vec<Line<'static>> {
         Screen::Sftp => "SFTP: Enter open · Bksp up · d download · u upload · e edit · x delete · n mkdir · m rename\n  c copy · M move · p chmod · f find · C compare · drop a file on the window to upload it",
         Screen::Terminal => "Terminal: every key goes to the remote shell. Shift+PgUp/PgDn scroll, drag with the mouse to copy,\n  paste with your terminal's paste shortcut. F1-F8 leave the terminal.",
         Screen::Admin => "Admin: PgUp/PgDn change module · r refresh · / filter · actions are listed in each module title\n  Shell: Enter run (destructive commands ask first) · Ctrl+G guided commands · Ctrl+T plugin tools",
-        Screen::Plugins => "Plugins: Enter enable (choose permissions) / disable · x uninstall · r restart · c online catalog",
+        Screen::Plugins => "Plugins: Enter enable (choose permissions) / disable · A enable all built-in · x uninstall · r restart · c catalog",
         Screen::Themes => "Themes: Enter apply · c catalog · i import · e export · x remove",
         Screen::Settings => "Settings: everything is configurable here, including key bindings and repositories.",
     };

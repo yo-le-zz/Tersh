@@ -20,6 +20,11 @@ use ratatui::crossterm::execute;
 use std::time::Duration;
 
 fn main() {
+    // Built-in plugins run inside this executable: `tersh --plugin <id>`.
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == "--plugin" {
+        std::process::exit(tersh_plugins::run(&args[2]));
+    }
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("tersh {}", env!("CARGO_PKG_VERSION"));
         return;

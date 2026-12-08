@@ -1,6 +1,6 @@
 # Maintainer: yolezz
 pkgname=tersh
-pkgver=1.0.2
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="Terminal control center for your servers (SSH, SFTP, monitoring)"
 arch=('x86_64' 'aarch64')

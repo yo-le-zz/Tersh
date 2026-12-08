@@ -37,19 +37,28 @@ impl PluginHandle {
         }
         let id = p.manifest.id.clone();
         let dir = p.dir.canonicalize().map_err(io)?;
-        let entry = dir
-            .join(&p.manifest.entry)
-            .canonicalize()
-            .map_err(|e| Error::Runtime(id.clone(), format!("entry point: {e}")))?;
-        // Symlinks must not let the entry point leave the plugin folder.
-        if !entry.starts_with(&dir) {
-            return Err(Error::Runtime(
-                id,
-                "entry point escapes the plugin directory".into(),
-            ));
-        }
+        // Built-in plugins run inside the Tersh executable (`tersh --plugin <id>`).
+        let (program, args): (std::path::PathBuf, Vec<String>) = if p.manifest.entry == "@self" {
+            (
+                std::env::current_exe().map_err(io)?,
+                p.manifest.args.clone(),
+            )
+        } else {
+            let entry = crate::install::resolve_entry(&dir, &p.manifest.entry)
+                .and_then(|e| e.canonicalize().ok())
+                .ok_or_else(|| Error::Runtime(id.clone(), "entry point not found".into()))?;
+            // Symlinks must not let the entry point leave the plugin folder.
+            if !entry.starts_with(&dir) {
+                return Err(Error::Runtime(
+                    id,
+                    "entry point escapes the plugin directory".into(),
+                ));
+            }
+            (entry, Vec::new())
+        };
 
-        let mut cmd = Command::new(&entry);
+        let mut cmd = Command::new(&program);
+        cmd.args(&args);
         cmd.current_dir(&dir)
             .env_clear()
             .stdin(Stdio::piped())

@@ -167,6 +167,7 @@ pub enum ConfirmAction {
     AgentCommand(String, String),
     UninstallPlugin(String),
     RemoveRepo(usize),
+    EnableBundled,
 }
 
 pub enum PromptKind {
@@ -346,6 +347,9 @@ impl App {
 
     pub fn with_paths(rt: Handle, paths: Paths) -> Result<Self, String> {
         paths.ensure().map_err(|e| e.to_string())?;
+        // Built-in plugins: write their manifests (disabled until the user enables them).
+        tersh_plugins::install_bundled(&paths.plugins_dir())
+            .map_err(|e| format!("cannot install built-in plugins: {e}"))?;
         let config = Config::load(&paths).map_err(|e| e.to_string())?;
         let inventory = Inventory::load(&paths).map_err(|e| e.to_string())?;
         let known = tersh_core::known_hosts::KnownHosts::load(&paths.known_hosts_file())
@@ -2144,6 +2148,7 @@ impl App {
             ConfirmAction::AgentInstall(id) => self.agent_install(&id),
             ConfirmAction::AgentCommand(id, cmd) => self.agent_run(&id, cmd),
             ConfirmAction::UninstallPlugin(id) => self.uninstall_plugin(&id),
+            ConfirmAction::EnableBundled => self.enable_all_bundled(),
             ConfirmAction::RemoveRepo(i) => {
                 if self.config.repositories.get(i).is_some_and(|r| !r.official) {
                     self.config.repositories.remove(i);
@@ -2272,8 +2277,18 @@ impl App {
             PalAction::History => self.show_history(),
             PalAction::Workspaces => self.open_workspaces(),
             PalAction::PluginCommand(p, n) => {
+                let server = self
+                    .active_conn()
+                    .map(|c| (c.server.id.clone(), c.server.name.clone()));
                 if let Some(h) = self.plugin_handles.get(&p) {
-                    h.send_direct("command", serde_json::json!({ "name": n }));
+                    h.send_direct(
+                        "command",
+                        serde_json::json!({
+                            "name": n,
+                            "server_id": server.as_ref().map(|s| s.0.clone()),
+                            "server_name": server.as_ref().map(|s| s.1.clone()),
+                        }),
+                    );
                 }
             }
             PalAction::SftpAction(p, n) => self.run_sftp_action(&p, &n),

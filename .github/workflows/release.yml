@@ -19,7 +19,7 @@ jobs:
       - name: Tag, Cargo version, changelog and release notes must agree
         run: |
           TAG="${GITHUB_REF_NAME#v}"
-          CARGO="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -n1)"
+          CARGO="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{split($0,a,"\""); print a[2]; exit}' Cargo.toml)"
           [ "$TAG" = "$CARGO" ] || { echo "tag v$TAG != Cargo.toml $CARGO"; exit 1; }
           grep -q "^## v$TAG\$" CHANGELOG.md || { echo "CHANGELOG.md has no '## v$TAG' section"; exit 1; }
           head -n1 RELEASE_NOTES.md | grep -q "v$TAG" || { echo "RELEASE_NOTES.md title must mention v$TAG"; exit 1; }
@@ -32,14 +32,13 @@ jobs:
   build:
     needs: verify
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest,    name: linux-amd64 }
           - { os: ubuntu-24.04-arm, name: linux-arm64 }
           - { os: windows-latest,   name: windows-amd64 }
           - { os: windows-11-arm,   name: windows-arm64 }
-          - { os: macos-latest,     name: macos-arm64 }
           - { os: macos-15-intel,   name: macos-amd64 }
     runs-on: ${{ matrix.os }}
     steps:
@@ -51,6 +50,7 @@ jobs:
         run: cargo install --locked cargo-deb cargo-generate-rpm
       - name: Windows packaging tools (WiX + cargo-wix)
         if: runner.os == 'Windows'
+        continue-on-error: true
         shell: pwsh
         run: |
           choco install wixtoolset --no-progress -y

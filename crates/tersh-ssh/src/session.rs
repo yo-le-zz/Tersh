@@ -273,9 +273,21 @@ async fn authenticate(
             Ok(r.success())
         }
         Auth::Agent => {
+            // Unix: the agent socket from SSH_AUTH_SOCK. Windows: the OpenSSH agent named pipe.
+            #[cfg(unix)]
             let mut agent = keys::agent::client::AgentClient::connect_env()
                 .await
                 .map_err(|e| auth_err(format!("SSH agent unavailable: {e}")))?;
+            #[cfg(windows)]
+            let mut agent = keys::agent::client::AgentClient::connect_named_pipe(
+                r"\\.\pipe\openssh-ssh-agent",
+            )
+            .await
+            .map_err(|e| {
+                auth_err(format!(
+                    "SSH agent unavailable (is the OpenSSH Authentication Agent service running?): {e}"
+                ))
+            })?;
             let ids = agent
                 .request_identities()
                 .await

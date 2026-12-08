@@ -395,31 +395,25 @@ pub const GUIDED: &[(&str, &str)] = &[
 ];
 
 /// Free commands that look destructive must be confirmed by the user.
+/// Single words are matched as whole tokens (so `/etc/passwd` is fine but
+/// `passwd` is not); multi-word patterns are matched as phrases.
 pub fn is_dangerous(cmd: &str) -> bool {
-    let c = cmd.to_lowercase();
-    const PAT: &[&str] = &[
-        "rm -",
-        "rm  ",
-        "mkfs",
-        "dd ",
-        "shutdown",
-        "reboot",
-        "poweroff",
-        "halt",
+    const WORDS: &[&str] = &[
+        "rm", "dd", "shutdown", "reboot", "poweroff", "halt", "passwd", "userdel", "usermod",
+        "killall", "pkill", "iptables", "ufw", "sudo", "su", "fdisk", "parted", "wipefs",
+        "truncate", "chattr",
+    ];
+    const PHRASES: &[&str] = &[
         "init 0",
         "init 6",
         ":(){",
         "> /dev/sd",
         "chmod -r",
         "chown -r",
-        "userdel",
-        "passwd",
         "systemctl stop",
         "systemctl disable",
         "systemctl mask",
         "kill -9",
-        "killall",
-        "pkill",
         "apt remove",
         "apt purge",
         "apt-get remove",
@@ -428,10 +422,14 @@ pub fn is_dangerous(cmd: &str) -> bool {
         "pacman -r",
         "docker rm",
         "docker system prune",
-        "iptables",
-        "ufw ",
     ];
-    PAT.iter().any(|p| c.contains(p)) || c.contains("sudo")
+    let c = cmd.to_lowercase();
+    if PHRASES.iter().any(|p| c.contains(p)) {
+        return true;
+    }
+    c.split(|ch: char| ch.is_whitespace() || ";|&()`$<>'\"{}=".contains(ch))
+        .filter(|t| !t.is_empty())
+        .any(|t| WORDS.contains(&t) || t.starts_with("mkfs"))
 }
 
 #[cfg(test)]

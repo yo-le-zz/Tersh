@@ -48,6 +48,9 @@ pub struct Manifest {
     pub api: String,
     /// Executable relative to the plugin directory.
     pub entry: String,
+    /// Arguments for the entry point (only used with the built-in `@self` entry).
+    #[serde(default)]
+    pub args: Vec<String>,
     #[serde(default)]
     pub permissions: BTreeSet<Permission>,
     /// Other plugin ids, with a version requirement.
@@ -82,6 +85,16 @@ impl Manifest {
             ));
         }
         version::Version::parse(&self.version)?;
+        // Built-in plugins run inside the Tersh executable itself: `tersh --plugin <id>`.
+        if self.entry == "@self" {
+            return if self.args == ["--plugin", self.id.as_str()] {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "entry '@self' requires args = [\"--plugin\", \"<id>\"]".into(),
+                ))
+            };
+        }
         // The entry point must stay inside the plugin directory.
         let e = std::path::Path::new(&self.entry);
         let escapes = e.is_absolute()
@@ -199,6 +212,13 @@ pub enum PluginRequest {
         name: String,
     },
     ListServers,
+    /// Names of the available themes and the current one.
+    ListThemes,
+    /// Opens a text dialog in the UI.
+    ShowText {
+        title: String,
+        text: String,
+    },
     GetMetrics {
         server_id: String,
     },
@@ -254,6 +274,7 @@ impl PluginRequest {
         use PluginRequest::*;
         match self {
             Hello { .. } => None,
+            ListThemes | ShowText { .. } => Some(Permission::Ui),
             AddCommand { .. }
             | AddView { .. }
             | AddPanel { .. }

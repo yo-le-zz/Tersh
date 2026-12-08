@@ -1,0 +1,14 @@
+[package]
+name = "tersh-plugins"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Built-in Tersh plugins and the plugin SDK"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tersh-core.workspace = true
+tempfile = "3"

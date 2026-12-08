@@ -55,6 +55,21 @@ impl App {
         }
     }
 
+    /// Enables every built-in plugin (entry `@self`) with the permissions it asks for.
+    pub fn enable_all_bundled(&mut self) {
+        let mut n = 0;
+        for p in self.plugins.list() {
+            if p.manifest.entry == "@self" && !p.enabled && p.problem.is_none() {
+                let perms: Vec<Permission> = p.manifest.permissions.iter().copied().collect();
+                if self.plugins.enable(&p.manifest.id, &perms).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        self.start_plugins();
+        self.notify(format!("{n} built-in plugins enabled"), false);
+    }
+
     pub fn disable_plugin(&mut self, id: &str) {
         if let Some(h) = self.plugin_handles.remove(id) {
             h.stop();
@@ -141,6 +156,18 @@ impl App {
                     return;
                 } else { err("server is not connected") }
             }
+            PluginRequest::ListThemes => ok(serde_json::json!({
+                "themes": self.themes.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                "current": self.config.theme,
+            })),
+            PluginRequest::ShowText { title, text } => {
+                if matches!(self.modal, Modal::None) {
+                    self.modal = Modal::Text { title: format!("[{pid}] {title}"), lines: text.lines().map(str::to_string).collect(), scroll: 0 };
+                    ok(true.into())
+                } else {
+                    err("another dialog is open")
+                }
+            }
             PluginRequest::Expose { name } => { self.plugin_ui.exposed.push((pid, name)); ok(true.into()) }
             PluginRequest::Call { plugin, name, args } => match self.plugin_handles.get(&plugin) {
                 Some(h) if self.plugin_ui.exposed.iter().any(|e| e.0 == plugin && e.1 == name) => {
@@ -165,6 +192,13 @@ impl App {
         }
         if self.plugin_view_catalog {
             self.catalog_key(k);
+            return;
+        }
+        if k.code == KeyCode::Char('A') {
+            self.modal = Modal::Confirm {
+                text: "Enable ALL built-in plugins with ALL the permissions they request (including running read-only commands on your servers)?\nThey ship with Tersh and run inside its executable. Press y to confirm.".into(),
+                action: ConfirmAction::EnableBundled,
+            };
             return;
         }
         let list = self.plugins.list();

@@ -8,6 +8,23 @@ use tersh_core::plugin::Manifest;
 
 const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
 
+/// Finds the entry point inside `dir`; on Windows `.exe` is tried when the bare name is missing.
+pub fn resolve_entry(dir: &Path, entry: &str) -> Option<std::path::PathBuf> {
+    let p = dir.join(entry);
+    if p.is_file() {
+        return Some(p);
+    }
+    if cfg!(windows) {
+        let mut s = p.into_os_string();
+        s.push(".exe");
+        let q = std::path::PathBuf::from(s);
+        if q.is_file() {
+            return Some(q);
+        }
+    }
+    None
+}
+
 /// Extracts regular files and directories only (no links, no devices) and
 /// refuses any path that would leave `dest`.
 fn extract(bytes: &[u8], dest: &Path) -> Result<()> {
@@ -58,8 +75,7 @@ pub fn install_archive(store: &Store, bytes: &[u8]) -> Result<Manifest> {
             .map_err(|_| Error::Invalid("plugin.toml missing at the archive root".into()))?;
         let m = Manifest::from_toml(&text)?;
         m.check_api()?;
-        let entry = tmp.join(&m.entry);
-        if !entry.is_file() {
+        if m.entry != "@self" && resolve_entry(&tmp, &m.entry).is_none() {
             return Err(Error::Invalid(format!(
                 "entry point '{}' is not in the archive",
                 m.entry

@@ -19,6 +19,7 @@ pub mod plugin;
 pub mod repo;
 pub mod ssh_config;
 pub mod theme;
+pub mod themes_data;
 pub mod tpm;
 pub mod vault;
 pub mod version;
