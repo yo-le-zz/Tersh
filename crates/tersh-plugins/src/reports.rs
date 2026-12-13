@@ -1,7 +1,7 @@
 //! Plugins made of read-only diagnostic scripts. Every script avoids
 //! destructive or privileged commands: Tersh would refuse them anyway.
 
-use crate::common::{run_commands, Cmd};
+use crate::common::{cmds_ui, run_commands, Cmd, StaticUi};
 
 const LOGS: &[Cmd] = &[
     Cmd {
@@ -126,32 +126,68 @@ const HARDWARE: &[Cmd] = &[
     Cmd { name: "temps", title: "Temperatures", script: r#"if command -v sensors >/dev/null 2>&1; then sensors 2>&1; else for z in /sys/class/thermal/thermal_zone*; do [ -r "$z/temp" ] && echo "$(cat $z/type): $(( $(cat $z/temp) / 1000 )) C"; done; fi"# },
 ];
 
-pub fn log_inspector() -> Result<(), String> {
-    run_commands("log-inspector", LOGS)
+const USERS: &[Cmd] = &[
+    Cmd {
+        name: "login",
+        title: "Accounts that can log in",
+        script: r#"awk -F: '$7 !~ /(nologin|false)$/ {print $1 " (uid " $3 ") " $7}' /etc/passwd"#,
+    },
+    Cmd {
+        name: "admins",
+        title: "Administrator groups",
+        script: "getent group sudo wheel admin 2>&1",
+    },
+    Cmd {
+        name: "lastlogin",
+        title: "Last login per account",
+        script: "lastlog 2>/dev/null | head -n 40 || last -n 15 2>&1",
+    },
+    Cmd {
+        name: "sessions",
+        title: "Current sessions",
+        script: "who -a 2>&1",
+    },
+];
+
+const KEYS: &[Cmd] = &[Cmd {
+    name: "authorized",
+    title: "Authorized SSH keys",
+    script: r#"for f in /home/*/.ssh/authorized_keys /root/.ssh/authorized_keys; do if [ -r "$f" ]; then echo "== $f"; ssh-keygen -lf "$f" 2>&1; fi; done; echo '(files you cannot read are skipped)'"#,
+}];
+
+const TIME: &[Cmd] = &[
+    Cmd { name: "status", title: "Time synchronization", script: "timedatectl 2>&1; echo; chronyc tracking 2>&1 | head -n 12; echo; ntpq -p 2>&1 | head -n 10" },
+];
+
+const MEMORY: &[Cmd] = &[
+    Cmd { name: "free", title: "Memory and swap", script: "free -h; echo; vmstat 1 3 2>&1" },
+    Cmd { name: "top", title: "Largest processes by memory", script: "ps -eo pid,user,pmem,rss,comm --sort=-rss 2>&1 | head -n 12" },
+    Cmd { name: "oom", title: "Out-of-memory events", script: "dmesg 2>/dev/null | grep -i -E 'out of memory|oom' | tail -n 15; echo '(needs permission to read the kernel log)'" },
+];
+
+macro_rules! plugin_fns {
+    ($($run:ident, $ui:ident, $id:literal, $cmds:ident;)*) => {
+        $(
+            pub fn $run() -> Result<(), String> { run_commands($id, $cmds) }
+            pub fn $ui() -> StaticUi { cmds_ui($cmds) }
+        )*
+    };
 }
-pub fn service_doctor() -> Result<(), String> {
-    run_commands("service-doctor", SERVICES)
-}
-pub fn process_doctor() -> Result<(), String> {
-    run_commands("process-doctor", PROCESSES)
-}
-pub fn docker_overview() -> Result<(), String> {
-    run_commands("docker-overview", DOCKER)
-}
-pub fn disk_hogs() -> Result<(), String> {
-    run_commands("disk-hogs", DISK)
-}
-pub fn net_diagnostics() -> Result<(), String> {
-    run_commands("net-diagnostics", NET)
-}
-pub fn updates_check() -> Result<(), String> {
-    run_commands("updates-check", UPDATES)
-}
-pub fn cert_watch() -> Result<(), String> {
-    run_commands("cert-watch", CERTS)
-}
-pub fn hardware_report() -> Result<(), String> {
-    run_commands("hardware-report", HARDWARE)
+
+plugin_fns! {
+    log_inspector, log_inspector_ui, "log-inspector", LOGS;
+    service_doctor, service_doctor_ui, "service-doctor", SERVICES;
+    process_doctor, process_doctor_ui, "process-doctor", PROCESSES;
+    docker_overview, docker_overview_ui, "docker-overview", DOCKER;
+    disk_hogs, disk_hogs_ui, "disk-hogs", DISK;
+    net_diagnostics, net_diagnostics_ui, "net-diagnostics", NET;
+    updates_check, updates_check_ui, "updates-check", UPDATES;
+    cert_watch, cert_watch_ui, "cert-watch", CERTS;
+    hardware_report, hardware_report_ui, "hardware-report", HARDWARE;
+    user_audit, user_audit_ui, "user-audit", USERS;
+    keys_audit, keys_audit_ui, "keys-audit", KEYS;
+    time_sync, time_sync_ui, "time-sync", TIME;
+    memory_doctor, memory_doctor_ui, "memory-doctor", MEMORY;
 }
 
 #[cfg(test)]

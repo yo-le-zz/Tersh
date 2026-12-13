@@ -37,7 +37,7 @@ rmdir /s /q dist\%NAME%
 REM MSI needs the WiX Toolset and cargo-wix (cargo install cargo-wix).
 where cargo-wix >nul 2>nul
 if %errorlevel%==0 (
-  if not exist crates\tersh-tui\wix\main.wxs ( pushd crates\tersh-tui & cargo wix init & popd )
+  if not exist crates\tersh-tui\wix\main.wxs ( cargo wix init -p tersh || echo WARNING: cargo wix init failed )
   cargo wix -p tersh --no-build --nocapture -o dist\Tersh-%VERSION%-%ARCH%.msi || echo WARNING: the .msi could not be built, the .zip is still available
 ) else (
   echo skip .msi: cargo install cargo-wix ^(and install the WiX Toolset^)

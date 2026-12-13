@@ -35,8 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,    name: linux-amd64 }
-          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: ubuntu-22.04,        name: linux-amd64 }
+          - { os: ubuntu-22.04-arm,    name: linux-arm64 }
           - { os: windows-latest,   name: windows-amd64 }
           - { os: windows-11-arm,   name: windows-arm64 }
           - { os: macos-15-intel,   name: macos-amd64 }

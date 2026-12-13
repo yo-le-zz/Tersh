@@ -5,7 +5,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tersh_core::admin::is_dangerous;
 use tersh_core::plugin::{HostMessage, Permission, PluginRequest};
 use tersh_core::repo::Kind;
-use tersh_plugin::{PluginCall, PluginHandle};
+use tersh_plugin::{Installed, PluginCall, PluginHandle};
 use tersh_ssh::sftp;
 
 fn ok(v: serde_json::Value) -> HostMessage {
@@ -16,23 +16,85 @@ fn err(m: impl Into<String>) -> HostMessage {
 }
 
 impl App {
+    pub fn refresh_plugin_cache(&mut self) {
+        self.plugin_cache = self.plugins.list();
+    }
+
+    /// Starts every enabled plugin. Lazy built-ins only register their commands
+    /// (known statically) and are started the first time one is used.
     pub fn start_plugins(&mut self) {
-        for p in self.plugins.list() {
+        self.refresh_plugin_cache();
+        for p in self.plugin_cache.clone() {
             if !p.enabled || p.problem.is_some() {
                 continue;
             }
-            let (calls, tx, id) = (
-                self.plugin_calls_tx.clone(),
-                self.tx(),
-                p.manifest.id.clone(),
-            );
-            self.rt.spawn(async move {
-                let ev = match PluginHandle::spawn(&p, calls).await {
-                    Ok(h) => Ev::PluginStarted(id, h),
-                    Err(e) => Ev::PluginFailed(id, e.to_string()),
-                };
-                let _ = tx.send(ev);
-            });
+            let id = p.manifest.id.clone();
+            if self.plugin_handles.get(&id).is_some_and(|h| h.is_running())
+                || self.starting.contains(&id)
+            {
+                continue;
+            }
+            if p.manifest.entry == "@self" && tersh_plugins::is_lazy(&id) {
+                self.register_static_ui(&id);
+                continue;
+            }
+            self.spawn_plugin(p);
+        }
+    }
+
+    fn register_static_ui(&mut self, id: &str) {
+        let Some(ui) = tersh_plugins::static_ui(id) else {
+            return;
+        };
+        self.forget_plugin_ui(id);
+        for (n, t) in ui.commands {
+            self.plugin_ui.commands.push((id.to_string(), n, t));
+        }
+        for (n, t, c) in ui.admin_tools {
+            self.plugin_ui.admin_tools.push((id.to_string(), n, t, c));
+        }
+        for (n, t) in ui.sftp_actions {
+            self.plugin_ui.sftp_actions.push((id.to_string(), n, t));
+        }
+    }
+
+    fn spawn_plugin(&mut self, p: Installed) {
+        let (calls, tx, id) = (
+            self.plugin_calls_tx.clone(),
+            self.tx(),
+            p.manifest.id.clone(),
+        );
+        self.starting.insert(id.clone());
+        self.rt.spawn(async move {
+            let ev = match PluginHandle::spawn(&p, calls).await {
+                Ok(h) => Ev::PluginStarted(id, h),
+                Err(e) => Ev::PluginFailed(id, e.to_string()),
+            };
+            let _ = tx.send(ev);
+        });
+    }
+
+    /// Delivers an event to a plugin, starting it first when it is not running.
+    pub fn send_plugin_event(&mut self, id: &str, name: &str, data: serde_json::Value) {
+        if let Some(h) = self.plugin_handles.get(id).filter(|h| h.is_running()) {
+            h.send_direct(name, data);
+            return;
+        }
+        let Some(p) = self
+            .plugin_cache
+            .iter()
+            .find(|p| p.manifest.id == id && p.enabled && p.problem.is_none())
+            .cloned()
+        else {
+            self.notify(format!("plugin '{id}' is not enabled"), true);
+            return;
+        };
+        self.pending_events
+            .entry(id.to_string())
+            .or_default()
+            .push((name.to_string(), data));
+        if !self.starting.contains(id) {
+            self.spawn_plugin(p);
         }
     }
 
@@ -88,7 +150,10 @@ impl App {
         }
         self.forget_plugin_ui(id);
         match self.plugins.uninstall(id) {
-            Ok(()) => self.notify(format!("plugin '{id}' uninstalled"), false),
+            Ok(()) => {
+                self.remove_plugin_vault(id);
+                self.notify(format!("plugin '{id}' uninstalled"), false);
+            }
             Err(e) => self.notify(e.to_string(), true),
         }
     }
@@ -119,7 +184,7 @@ impl App {
                 if self.themes.iter().any(|t| t.name == name) { self.config.theme = name; self.save_config(); ok(true.into()) } else { err("unknown theme") }
             }
             PluginRequest::ListServers => ok(serde_json::Value::Array(self.inventory.servers.iter().map(|s| serde_json::json!({
-                "id": s.id, "name": s.name, "host": s.host, "port": s.port, "group": s.group, "connected": self.conns.contains_key(&s.id),
+                "id": s.id, "name": s.name, "host": s.host, "user": s.user, "port": s.port, "group": s.group, "connected": self.conns.contains_key(&s.id),
             })).collect())),
             PluginRequest::GetMetrics { server_id } => match self.conns.get(&server_id) {
                 Some(c) => ok(serde_json::json!({
@@ -161,9 +226,12 @@ impl App {
                 "current": self.config.theme,
             })),
             PluginRequest::ShowText { title, text } => {
-                if matches!(self.modal, Modal::None) {
-                    self.modal = Modal::Text { title: format!("[{pid}] {title}"), lines: text.lines().map(str::to_string).collect(), scroll: 0 };
-                    ok(true.into())
+                if matches!(self.modal, Modal::None) && self.pending_dialog.is_none() {
+                    self.modal = Modal::Text { title: format!("[{pid}] {title}"), lines: crate::docs::wrap(&text, 100), scroll: 0 };
+                    // The plugin is answered when the user closes the window.
+                    self.pending_dialog = Some((reply, crate::app::DialogKind::Text));
+                    self.dirty = true;
+                    return;
                 } else {
                     err("another dialog is open")
                 }
@@ -178,6 +246,10 @@ impl App {
                 None => err("plugin not running"),
             },
             PluginRequest::Hello { .. } => err("already greeted"),
+            other => {
+                self.plugin_api_ext(pid, other, reply);
+                return;
+            }
         };
         let _ = reply.send(msg);
     }
@@ -201,10 +273,24 @@ impl App {
             };
             return;
         }
-        let list = self.plugins.list();
+        let list = self.plugin_cache.clone();
         let Some(p) = list.get(self.plugin_sel).cloned() else {
             return;
         };
+        if k.code == KeyCode::Char('u') {
+            let usage = if p.manifest.usage.is_empty() {
+                "This plugin has no usage text: see its description and the documentation (Ctrl+P, 'docs').".to_string()
+            } else {
+                p.manifest.usage.clone()
+            };
+            let text = format!("{}\n\n{}", p.manifest.description, usage);
+            self.modal = Modal::Text {
+                title: format!("How to use: {}", p.manifest.name),
+                lines: crate::docs::wrap(&text, 96),
+                scroll: 0,
+            };
+            return;
+        }
         match k.code {
             KeyCode::Enter => {
                 if p.enabled {

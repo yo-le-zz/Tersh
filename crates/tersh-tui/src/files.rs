@@ -577,9 +577,7 @@ impl App {
         let file = s.entries.get(s.sel).map(|e| e.name.clone());
         let data =
             serde_json::json!({ "name": name, "server_id": id, "path": s.cwd, "file": file });
-        if let Some(h) = self.plugin_handles.get(plugin) {
-            h.send_direct("sftp_action", data);
-        }
+        self.send_plugin_event(plugin, "sftp_action", data);
     }
 }
 

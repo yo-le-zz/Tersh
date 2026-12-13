@@ -174,7 +174,7 @@ pub fn admin_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
         let mut lines: Vec<Line> = text.lines().map(|l| Line::from(l.to_string())).collect();
         lines.push(Line::from(""));
         lines.push(Line::styled(
-            "i install · s start · x stop · R restart · u uninstall · r refresh",
+            "i upload and install from this machine · d install by download (one command) · D same, discoverable on the LAN · s start · x stop · R restart · u uninstall · r refresh",
             muted(p),
         ));
         lines.push(Line::styled("The agent is optional: it keeps a persistent metrics history. Tersh reaches it through SSH, no extra port.", muted(p)));
@@ -263,7 +263,7 @@ pub fn plugins_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
         .split(area);
-    let list = app.plugins.list();
+    let list = app.plugin_cache.clone();
     let items: Vec<ListItem> = list
         .iter()
         .map(|pl| {
@@ -313,6 +313,12 @@ pub fn plugins_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             Style::default().add_modifier(Modifier::BOLD),
         ));
         lines.push(Line::from(m.description.clone()));
+        if !m.usage.is_empty() {
+            lines.push(Line::styled(
+                "Press u for step-by-step instructions",
+                Style::default().fg(p.accent),
+            ));
+        }
         lines.push(Line::from(format!("plugin API: {}", m.api)));
         if let Some(pr) = &pl.problem {
             lines.push(Line::styled(
@@ -460,6 +466,9 @@ fn catalog_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
 }
 
 pub fn themes(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
+    if app.maker.is_some() {
+        return crate::maker::view(f, app, area, p);
+    }
     let items: Vec<ListItem> = app
         .themes
         .iter()
@@ -482,7 +491,7 @@ pub fn themes(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
     f.render_stateful_widget(
         List::new(items)
             .block(block(
-                " Themes — Enter apply · c online catalog · i import · e export · x remove ",
+                " Themes — Enter apply · n NEW (live maker) · m edit · c catalog · i import · e export · x remove ",
                 p,
             ))
             .highlight_style(Style::default().bg(p.sel)),
@@ -565,7 +574,7 @@ pub fn help_lines(app: &App) -> Vec<Line<'static>> {
         "  F1..F8       switch screens (also inside the terminal)",
     ));
     v.push(Line::from(""));
-    v.push(Line::from("Docs: docs/ folder (architecture, plugins, themes, security, agent). Press any key to close."));
+    v.push(Line::from("Documentation: press Ctrl+P and type 'docs' for a guide on every feature. Press any key to close."));
     v
 }
 
@@ -653,17 +662,74 @@ pub fn modal(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             l.push(Line::styled("y = yes · any other key = no", muted(p)));
             popup(f, area, "Confirm", l, p, p.warn);
         }
-        Modal::Prompt { title, input, .. } => popup(
-            f,
-            area,
-            title,
-            vec![
-                Line::from(format!("> {input}_")),
-                Line::styled("Enter validates · Esc cancels", muted(p)),
-            ],
-            p,
-            p.accent,
-        ),
+        Modal::Prompt { title, input, kind } => {
+            let shown = if matches!(kind, crate::app::PromptKind::PluginAsk(true)) {
+                "•".repeat(input.chars().count())
+            } else {
+                input.clone()
+            };
+            popup(
+                f,
+                area,
+                title,
+                vec![
+                    Line::from(format!("> {shown}_")),
+                    Line::styled("Enter validates · Esc cancels", muted(p)),
+                ],
+                p,
+                p.accent,
+            )
+        }
+        Modal::Devices {
+            devices,
+            sel,
+            scanning,
+        } => {
+            let mut l = vec![Line::styled(
+                if *scanning {
+                    "Scanning the network..."
+                } else {
+                    "Machines running a discoverable Tersh agent"
+                },
+                Style::default().add_modifier(Modifier::BOLD),
+            )];
+            if !*scanning && devices.is_empty() {
+                l.push(Line::styled("None found. The agent must run with --discoverable (see the Agent tab, key D). Broadcast may not cross subnets: press s to scan a network.", Style::default().fg(p.warn)));
+            }
+            for (i, d) in devices.iter().enumerate() {
+                let added = if app.already_added(d) {
+                    "  (already added)"
+                } else {
+                    ""
+                };
+                let fp = if d.info.hostkey.is_empty() {
+                    "no host key".to_string()
+                } else {
+                    clip(&d.info.hostkey, 22)
+                };
+                l.push(
+                    Line::from(format!(
+                        "{} {:<18} {:<15} ssh:{:<5} {} · agent {} · {}{added}",
+                        if i == *sel { "▶" } else { " " },
+                        clip(&d.info.name, 18),
+                        d.addr,
+                        d.info.ssh_port,
+                        clip(&d.info.os, 22),
+                        d.info.agent,
+                        fp
+                    ))
+                    .style(if i == *sel {
+                        Style::default().bg(p.sel)
+                    } else {
+                        Style::default()
+                    }),
+                );
+            }
+            l.push(Line::from(""));
+            l.push(Line::styled("Enter add this machine (authentication wizard) · A add all · r rescan · s scan a network · Esc close", muted(p)));
+            l.push(Line::styled("Discovery is not authenticated: you will compare the SSH fingerprint at first connection.", muted(p)));
+            popup(f, area, "Discover devices", l, p, p.accent);
+        }
         Modal::HostKey {
             host,
             port,
@@ -677,6 +743,16 @@ pub fn modal(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
                 Line::from(format!("Fingerprint: {fingerprint}")),
                 Line::from(""),
             ];
+            if let Some(announced) = app.announced.get(&(host.clone(), *port)) {
+                if announced == fingerprint {
+                    l.push(Line::styled(
+                        "✔ matches the fingerprint announced by the Tersh agent on this machine",
+                        Style::default().fg(p.ok),
+                    ));
+                } else {
+                    l.push(Line::styled(format!("✘ DOES NOT MATCH the announced fingerprint ({announced}): do not trust this connection"), Style::default().fg(p.err).add_modifier(Modifier::BOLD)));
+                }
+            }
             let color = if let Some(s) = stored {
                 l.push(Line::styled(
                     "WARNING: THE HOST KEY HAS CHANGED.",
@@ -934,4 +1010,103 @@ pub fn modal(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             );
         }
     }
+}
+
+/// Detailed view available with the Tersh agent: cores, processes, disks, network, sensors.
+pub fn ext_detail(f: &mut Frame, c: &crate::app::Conn, area: Rect, p: &Pal) {
+    let Some(e) = &c.agent_ext else { return };
+    let title = format!(
+        " {} — agent details · {} processes{} · x back ",
+        c.server.name,
+        e.procs_total,
+        e.containers
+            .map(|n| format!(" · {n} containers"))
+            .unwrap_or_default()
+    );
+    let b = block(title, p);
+    let inner = b.inner(area);
+    f.render_widget(b, area);
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+        .split(inner);
+
+    let mut left: Vec<Line> = vec![Line::styled(
+        "CPU cores",
+        Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+    )];
+    for (i, v) in e.cores.iter().enumerate().take(24) {
+        let mut spans = vec![Span::raw(format!("{i:>2} "))];
+        spans.extend(crate::ui::bar(Some(*v), 20, p).spans);
+        left.push(Line::from(spans));
+    }
+    let mb = |kb: u64| util::human_bytes(kb as f64 * 1024.0);
+    left.push(Line::from(""));
+    left.push(Line::from(format!(
+        "memory   {} used of {} (cache {})",
+        mb(e.mem_used_kb),
+        mb(e.mem_total_kb),
+        mb(e.mem_cached_kb)
+    )));
+    if e.swap_total_kb > 0 {
+        left.push(Line::from(format!(
+            "swap     {} of {}",
+            mb(e.swap_used_kb),
+            mb(e.swap_total_kb)
+        )));
+    }
+    if let Some(g) = &e.gpu {
+        left.push(Line::from(format!(
+            "gpu      {:.0}% · {:.0}/{:.0} MB{}",
+            g.util_pct,
+            g.mem_used_mb,
+            g.mem_total_mb,
+            g.temp_c
+                .map(|t| format!(" · {t:.0} °C"))
+                .unwrap_or_default()
+        )));
+    }
+    for (name, t) in e.temps.iter().take(4) {
+        left.push(Line::from(format!("temp     {name}: {t:.0} °C")));
+    }
+    f.render_widget(Paragraph::new(left), cols[0]);
+
+    let mut right: Vec<Line> = vec![Line::styled(
+        format!("{:>7} {:<22} {:>6} {:>6}", "PID", "Process", "CPU%", "MEM%"),
+        Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+    )];
+    for pr in &e.procs {
+        right.push(Line::from(format!(
+            "{:>7} {:<22} {:>6.1} {:>6.1}",
+            pr.pid,
+            clip(&pr.name, 22),
+            pr.cpu_pct,
+            pr.mem_pct
+        )));
+    }
+    right.push(Line::from(""));
+    right.push(Line::styled(
+        "Disks",
+        Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+    ));
+    for d in e.disks.iter().take(6) {
+        let mut spans = vec![Span::raw(format!("{:<14} ", clip(&d.mount, 14)))];
+        spans.extend(crate::ui::bar(Some(d.used_pct), 12, p).spans);
+        spans.push(Span::raw(format!("  {}", mb(d.total_kb))));
+        right.push(Line::from(spans));
+    }
+    right.push(Line::from(""));
+    right.push(Line::styled(
+        "Network interfaces",
+        Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+    ));
+    for n in e.nets.iter().take(5) {
+        right.push(Line::from(format!(
+            "{:<12} ↓ {:>10}/s  ↑ {:>10}/s",
+            clip(&n.iface, 12),
+            util::human_bytes(n.rx_s),
+            util::human_bytes(n.tx_s)
+        )));
+    }
+    f.render_widget(Paragraph::new(right), cols[1]);
 }

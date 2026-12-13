@@ -1,7 +1,8 @@
 //! Exports the current metrics of every connected server to a CSV file.
 
+use crate::common::{register, StaticUi};
 use crate::sdk;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Duration;
 
 const HEADER: &str = "server,cpu_pct,mem_used_pct,disk_used_pct,load_1m,uptime_s,temp_c,gpu_pct,processes,net_rx_bytes_s,net_tx_bytes_s";
@@ -43,12 +44,13 @@ fn out_path() -> std::path::PathBuf {
     dir.join(format!("tersh-metrics-{t}.csv"))
 }
 
+pub fn ui() -> StaticUi {
+    StaticUi::commands(&[("export", "Export current metrics to a CSV file")])
+}
+
 pub fn run() -> Result<(), String> {
     let mut h = sdk::connect("metrics-export")?;
-    h.call(
-        "add_command",
-        json!({ "name": "export", "title": "Export current metrics to a CSV file" }),
-    )?;
+    register(&mut h, &ui())?;
     loop {
         let Some(ev) = h.next_event(Duration::from_secs(3600))? else {
             continue;
@@ -86,7 +88,7 @@ mod tests {
 
     #[test]
     fn csv_row_handles_missing_values_and_quotes() {
-        let m = json!({"cpu_pct": 12.345, "mem_used_pct": null, "snapshot": {"disk_used_pct": 40, "load": [0.5, 0.4, 0.3]}, "net_rx_per_s": 1024.0});
+        let m = serde_json::json!({"cpu_pct": 12.345, "mem_used_pct": null, "snapshot": {"disk_used_pct": 40, "load": [0.5, 0.4, 0.3]}, "net_rx_per_s": 1024.0});
         let r = row("we\"b", &m);
         assert!(r.starts_with("\"we\"\"b\",12.35,n/a,40.00,0.50,"), "{r}");
         assert_eq!(r.split(',').count(), HEADER.split(',').count());

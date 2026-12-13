@@ -7,9 +7,15 @@
 - **Repositories**: only the built-in official URL is official; a config file cannot promote another source. Other sources are "unverified" and must show `repo::UNVERIFIED_WARNING` before any install.
 - **Commands**: the dashboard runs only read-only commands. Destructive SFTP actions ask for confirmation.
 
-- **Keystore and TPM (optional)**: the vault passphrase can be kept in the OS keystore (Credential Manager, Keychain, Secret Service) and/or sealed with the TPM 2.0 (Linux, tpm2-tools, experimental). Tersh tries the TPM, then the keystore, then asks. Both fall back silently to asking when unavailable.
+- **Keystore and TPM (optional)**: the vault passphrase can be kept in the OS keystore (Credential Manager, Keychain, Secret Service) and/or sealed with the TPM 2.0 (Linux, tpm2-tools, experimental). Tersh tries the TPM, then the keystore, then asks. Both fall back to asking when unavailable. Tersh reads the value back after saving it and refuses to enable the keystore option (Settings) when the provider accepts writes but does not return them (locked wallet, incompatible provider), so a broken keystore can never silently lose your passphrase. On a machine with a working keystore, `TERSH_TEST_KEYSTORE=1 cargo test -p tersh-core keystore` runs the real round trip.
 - **Plugins**: separate process, permission check on every request, destructive commands refused, no access to secrets. Not an OS sandbox.
 - **Repositories**: https only (localhost excepted), SHA-256 verified, unofficial sources flagged UNVERIFIED, archives extracted without links or path escapes.
+
+- **Plugin vault**: per-plugin encrypted storage, key derived from a master secret kept in the Tersh vault and the plugin id (HMAC-SHA256), files authenticated with the plugin id.
+- **Network permission**: HTTP requests are made by Tersh: https only, except localhost and private addresses; 4 MB response limit. A plugin can still open its own sockets (no OS sandbox).
+- **Discovery**: opt-in on the agent (`--discoverable`); answers only private addresses, one answer per second per requester; carries no secret; unauthenticated, so the announced host key is a hint only.
+- **Installers**: the scripts verify the SHA-256 of every download against the release's `SHA256SUMS` before installing anything.
+- **AI chat**: the API key is stored in the plugin's encrypted vault; server status is sent to the provider only after you type yes; the model can only suggest commands.
 
 ## Known limits
 

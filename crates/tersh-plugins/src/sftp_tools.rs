@@ -1,7 +1,7 @@
 //! Actions added to the SFTP explorer (press `a` there).
 
+use crate::common::{register, StaticUi};
 use crate::sdk::{self, shell_quote};
-use serde_json::json;
 use std::time::Duration;
 
 const ACTIONS: &[(&str, &str)] = &[
@@ -35,11 +35,19 @@ pub fn command_for(action: &str, dir: &str, file: Option<&str>) -> Option<String
     })
 }
 
+pub fn ui() -> StaticUi {
+    StaticUi {
+        sftp_actions: ACTIONS
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 pub fn run() -> Result<(), String> {
     let mut h = sdk::connect("sftp-tools")?;
-    for (name, title) in ACTIONS {
-        h.call("add_sftp_action", json!({ "name": name, "title": title }))?;
-    }
+    register(&mut h, &ui())?;
     loop {
         let Some(ev) = h.next_event(Duration::from_secs(3600))? else {
             continue;

@@ -111,13 +111,18 @@ impl Host {
         out.flush().map_err(|e| e.to_string())
     }
 
-    /// Sends a request and waits for its reply. Events received meanwhile are queued.
+    /// Sends a request and waits (at most 60 s) for its reply. Events received meanwhile are queued.
     pub fn call(&mut self, ty: &str, fields: Value) -> Result<Value, String> {
+        self.call_with(ty, fields, Duration::from_secs(60))
+    }
+
+    /// Like `call` with a custom wait, for dialogs and slow HTTP requests.
+    pub fn call_with(&mut self, ty: &str, fields: Value, wait: Duration) -> Result<Value, String> {
         let id = self.next;
         self.next += 1;
         self.send(id, ty, fields)?;
         loop {
-            match self.rx.recv_timeout(Duration::from_secs(60)) {
+            match self.rx.recv_timeout(wait) {
                 Ok(Incoming::Reply { id: rid, result }) if rid == id => return result,
                 Ok(Incoming::Reply { .. }) => {}
                 Ok(Incoming::Event(e)) => self.events.push_back(e),
@@ -146,17 +151,90 @@ impl Host {
         let _ = self.call("notify", json!({ "text": text }));
     }
 
+    /// Shows a dialog and returns when the user closes it.
     pub fn show_text(&mut self, title: &str, text: &str) {
         let body = if text.trim().is_empty() {
             "(no output)"
         } else {
             text
         };
-        if let Err(e) = self.call("show_text", json!({ "title": title, "text": body })) {
+        if let Err(e) = self.call_with(
+            "show_text",
+            json!({ "title": title, "text": body }),
+            Duration::from_secs(1000),
+        ) {
             if e != "closed" {
                 self.notify(&format!("{title}: {e}"));
             }
         }
+    }
+
+    /// Asks the user for a line of text. `Ok(None)` when cancelled or empty.
+    pub fn ask(
+        &mut self,
+        title: &str,
+        default: &str,
+        secret: bool,
+    ) -> Result<Option<String>, String> {
+        let v = self.call_with(
+            "ask_user",
+            json!({ "title": title, "default": default, "secret": secret }),
+            Duration::from_secs(1000),
+        )?;
+        Ok(v["text"]
+            .as_str()
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty()))
+    }
+
+    /// HTTP request made by Tersh (needs the `network` permission). Returns (status, body).
+    pub fn http(
+        &mut self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+        timeout_secs: u64,
+    ) -> Result<(u16, String), String> {
+        let h: serde_json::Map<String, Value> = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        let v = self.call_with(
+            "http_request",
+            json!({ "method": method, "url": url, "headers": h, "body": body, "timeout_secs": timeout_secs }),
+            Duration::from_secs(timeout_secs + 40),
+        )?;
+        Ok((
+            v["status"].as_u64().unwrap_or(0) as u16,
+            v["body"].as_str().unwrap_or("").to_string(),
+        ))
+    }
+
+    pub fn vault_get(&mut self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.call("vault_get", json!({ "key": key }))?["value"]
+            .as_str()
+            .map(str::to_string))
+    }
+
+    pub fn vault_set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        self.call("vault_set", json!({ "key": key, "value": value }))
+            .map(|_| ())
+    }
+
+    pub fn vault_delete(&mut self, key: &str) -> Result<(), String> {
+        self.call("vault_delete", json!({ "key": key })).map(|_| ())
+    }
+
+    /// (server id, server name) of the active connected server, if any.
+    pub fn active_server(&mut self) -> Result<Option<(String, String)>, String> {
+        let v = self.call("active_server", json!({}))?;
+        Ok(v["server_id"].as_str().map(|id| {
+            (
+                id.to_string(),
+                v["server_name"].as_str().unwrap_or("server").to_string(),
+            )
+        }))
     }
 
     pub fn exec(&mut self, server_id: &str, command: &str) -> Result<ExecResult, String> {

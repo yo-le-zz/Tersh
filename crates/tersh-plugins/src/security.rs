@@ -1,7 +1,7 @@
 //! Security audit of the active server (read-only checks, no privileges needed).
 
+use crate::common::{register, StaticUi};
 use crate::sdk::{self, Event};
-use serde_json::json;
 use std::time::Duration;
 
 const SCRIPT: &str = r#"echo '== SSH daemon configuration'; for k in PermitRootLogin PasswordAuthentication PubkeyAuthentication X11Forwarding Port; do v=$(grep -iE "^[[:space:]]*$k[[:space:]]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | tail -n 1 | awk '{print $NF}'); echo "$k: ${v:-default}"; done; echo; echo '== Accounts with UID 0'; awk -F: '$3==0{print "uid0: " $1}' /etc/passwd; echo; echo '== Listening TCP ports'; ss -ltn 2>/dev/null | awk 'NR>1{print "listen: " $4}' | sort -u | head -n 30; echo; echo '== Firewall tooling'; command -v nft >/dev/null 2>&1 && echo 'nftables present'; command -v firewall-cmd >/dev/null 2>&1 && echo 'firewalld present'; [ -d /etc/ufw ] && echo 'uncomplicated-firewall config present'; true; echo; echo '== Last logins'; last -n 8 2>&1; echo; if [ -f /var/run/reboot-required ]; then echo 'flag: restart needed'; fi"#;
@@ -85,12 +85,13 @@ fn audit(h: &mut sdk::Host, ev: &Event) {
     }
 }
 
+pub fn ui() -> StaticUi {
+    StaticUi::commands(&[("audit", "Security audit of the active server")])
+}
+
 pub fn run() -> Result<(), String> {
     let mut h = sdk::connect("security-audit")?;
-    h.call(
-        "add_command",
-        json!({ "name": "audit", "title": "Security audit of the active server" }),
-    )?;
+    register(&mut h, &ui())?;
     loop {
         let Some(ev) = h.next_event(Duration::from_secs(3600))? else {
             continue;

@@ -10,20 +10,31 @@ A terminal control center for your servers: manage SSH connections, watch live m
 - **SFTP**: transfers with resume, copy, move, chmod, find, folder comparison, remote editing, drag and drop.
 - **Terminal**: PTY shell, scrollback, mouse copy, paste.
 - **Admin**: services, processes, logs, Docker, users, packages, network, storage, hardware, scheduled tasks, guided/free shell. Everything adapts to what the server has.
-- **Optional agent**: persistent metrics history, managed from Tersh ([docs/agent.md](docs/agent.md)).
+- **Optional agent** (`.deb` / `.rpm` packages that install a systemd service): detailed statistics (per core, per process, disks, network, GPU, containers), persistent history, and automatic discovery of your machines on the network ([docs/agent.md](docs/agent.md)).
 - **Secrets**: encrypted vault, optional OS keystore and TPM.
-- **Plugins**: 17 built-in plugins (diagnostics, security audit, Docker, logs, SFTP tools, themes, fleet summary...) plus a documented API ([docs/bundled-plugins.md](docs/bundled-plugins.md), [docs/plugins.md](docs/plugins.md)). Online catalogs with previews, integrity checks and permissions ([docs/repositories.md](docs/repositories.md)).
-- **Themes**: 55 built-in themes: dark, light, retro, high contrast, colorblind-safe ([docs/themes.md](docs/themes.md)).
+- **Plugins**: 29 built-in plugins (diagnostics, security audit, Docker, logs, SFTP tools, snippets, notes, **AI chat**, **theme forge**...) plus a documented API with an encrypted per-plugin vault ([docs/bundled-plugins.md](docs/bundled-plugins.md), [docs/plugins.md](docs/plugins.md)). Online catalogs with previews, integrity checks and permissions ([docs/repositories.md](docs/repositories.md)).
+- **Themes**: 55 built-in themes and a **theme maker with live preview** of the whole interface ([docs/themes.md](docs/themes.md)).
+- **Built-in documentation**: Ctrl+P, type `docs` ([docs/guide](docs/guide)).
 - **Customization**: Settings screen, key bindings, command palette (`Ctrl+P`).
 
 See [docs/status.md](docs/status.md) for what has and has not been verified.
 
-## Install
+## Install in one command
+
+| System | Command |
+|---|---|
+| Linux, macOS | `curl -fsSL https://raw.githubusercontent.com/yo-le-zz/Tersh/main/scripts/install.sh \| sh` |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/yo-le-zz/Tersh/main/scripts/install.ps1 \| iex` |
+| Tersh agent on a Linux server | `curl -fsSL https://raw.githubusercontent.com/yo-le-zz/Tersh/main/scripts/install-agent.sh \| sudo sh` |
+
+Each script downloads the latest release, verifies it against the published `SHA256SUMS` and installs it (add `--version vX.Y.Z` to pin a version). The agent script installs a real `.deb` or `.rpm` package (a systemd service managed by apt/dnf) when it can.
+
+## Other ways to install
 
 | Platform | Package |
 |---|---|
-| Debian / Ubuntu | `sudo dpkg -i tersh_<version>_<arch>.deb` |
-| Fedora / RPM | `sudo rpm -i tersh-<version>-1.<arch>.rpm` |
+| Debian / Ubuntu | `sudo dpkg -i tersh_<version>_<arch>.deb` (agent: `tersh-agent_<version>_<arch>.deb`) |
+| Fedora / RPM | `sudo rpm -i tersh-<version>-1.<arch>.rpm` (agent: `tersh-agent-<version>-1.<arch>.rpm`) |
 | Arch | `cd packaging/arch && makepkg -si` |
 | Windows | `.msi` or `.zip` |
 | macOS (Intel build, runs on Apple Silicon via Rosetta 2) | `.dmg` (drag `Tersh.app` to Applications) or `.tar.gz` |

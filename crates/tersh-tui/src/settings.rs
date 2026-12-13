@@ -138,7 +138,16 @@ impl App {
                 self.config.graph_history_points =
                     (self.config.graph_history_points as i32 + delta * 10).clamp(10, 3600) as usize
             }
-            Row::Keystore if toggle => self.config.keystore = !self.config.keystore,
+            Row::Keystore if toggle => {
+                if !self.config.keystore {
+                    // Only enable it when the keystore really persists secrets.
+                    if let Err(e) = tersh_core::keystore::probe() {
+                        self.notify(e.to_string(), true);
+                        return;
+                    }
+                }
+                self.config.keystore = !self.config.keystore;
+            }
             Row::Tpm if toggle => {
                 if !self.config.tpm && !tpm::detect().usable() {
                     self.notify(tpm::detect().describe(), true);
@@ -213,6 +222,18 @@ pub fn palette_items(app: &App, q: &str) -> Vec<(String, PalAction)> {
     all.push(("Workspaces".into(), PalAction::Workspaces));
     all.push(("Help".into(), PalAction::Help));
     all.push(("Quit".into(), PalAction::Quit));
+    all.push((
+        "Unlock vault (needed by plugins that store data)".into(),
+        PalAction::UnlockVault,
+    ));
+    all.push((
+        "Discover Tersh agents on the network".into(),
+        PalAction::Discover,
+    ));
+    all.push(("Theme maker (live preview)".into(), PalAction::ThemeMaker));
+    for (i, (title, _)) in crate::docs::TOPICS.iter().enumerate() {
+        all.push((format!("Docs: {title}"), PalAction::Doc(i)));
+    }
     for c in app.conns.values() {
         all.push((
             format!("Disconnect: {}", c.server.name),

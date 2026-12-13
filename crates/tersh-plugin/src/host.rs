@@ -13,6 +13,9 @@ use tokio::task::JoinHandle;
 const MAX_LINE: usize = 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Dialogs wait for the user; HTTP calls may be slow (AI providers).
+const DIALOG_TIMEOUT: Duration = Duration::from_secs(900);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(330);
 const MAX_INVALID: u32 = 20;
 
 /// A permitted request forwarded to the application; answer through `reply`.
@@ -292,6 +295,11 @@ async fn read_loop(
             });
             continue;
         }
+        let limit = match &msg.req {
+            PluginRequest::AskUser { .. } | PluginRequest::ShowText { .. } => DIALOG_TIMEOUT,
+            PluginRequest::HttpRequest { .. } => HTTP_TIMEOUT,
+            _ => CALL_TIMEOUT,
+        };
         let (tx, rx) = oneshot::channel();
         if calls
             .send(PluginCall {
@@ -305,7 +313,7 @@ async fn read_loop(
         }
         let (out2, rid) = (out.clone(), msg.id);
         tokio::spawn(async move {
-            let reply = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            let reply = match tokio::time::timeout(limit, rx).await {
                 Ok(Ok(m)) => m,
                 _ => HostMessage::Error {
                     message: "the application did not answer in time".into(),

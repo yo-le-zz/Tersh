@@ -42,6 +42,28 @@ pub async fn list(sftp: &SftpSession, dir: &str) -> Result<Vec<RemoteEntry>, Ssh
     Ok(out)
 }
 
+/// Reads at most `max` bytes of a remote file.
+pub async fn read_bytes(sftp: &SftpSession, path: &str, max: u64) -> Result<Vec<u8>, SshError> {
+    let f = sftp.open(path).await.map_err(e)?;
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf).await.map_err(e)?;
+    Ok(buf)
+}
+
+/// Creates or replaces a remote file with `data`.
+pub async fn write_bytes(sftp: &SftpSession, path: &str, data: &[u8]) -> Result<(), SshError> {
+    let mut f = sftp
+        .open_with_flags(
+            path,
+            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+        )
+        .await
+        .map_err(e)?;
+    f.write_all(data).await.map_err(e)?;
+    f.shutdown().await.map_err(e)?;
+    Ok(())
+}
+
 pub async fn mkdir(sftp: &SftpSession, path: &str) -> Result<(), SshError> {
     sftp.create_dir(path).await.map_err(e)
 }

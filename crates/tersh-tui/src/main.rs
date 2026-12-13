@@ -2,8 +2,12 @@ mod admin;
 mod app;
 mod auth;
 mod dash;
+mod discover;
+mod docs;
 mod files;
+mod maker;
 mod plug;
+mod plugapi;
 mod settings;
 mod term;
 mod ui;
@@ -30,6 +34,12 @@ fn main() {
         return;
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 4),
+        )
         .enable_all()
         .build()
     {
@@ -68,6 +78,7 @@ fn main() {
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+    let mut last_draw = std::time::Instant::now();
     while !app.quit {
         app.drain_events();
         if let Some((id, remote, local)) = app.pending_edit.take() {
@@ -81,12 +92,19 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Resul
             let _ = execute!(std::io::stdout(), EnableBracketedPaste);
             app.finish_edit(&id, remote, local, result);
         }
-        terminal.draw(|f| ui::draw(f, app))?;
+        // Redraw only when something changed (input, event, edit) or twice a second
+        // for clocks and expiring notices: an idle Tersh uses almost no CPU.
+        if app.dirty || last_draw.elapsed() >= Duration::from_millis(500) {
+            terminal.draw(|f| ui::draw(f, app))?;
+            app.dirty = false;
+            last_draw = std::time::Instant::now();
+        }
         if event::poll(Duration::from_millis(50))? {
             match event::read()? {
                 Event::Key(k) => app.on_key(k),
                 Event::Mouse(m) => app.on_mouse(m),
                 Event::Paste(t) => app.on_paste(t),
+                Event::Resize(..) => app.dirty = true,
                 _ => {}
             }
         }

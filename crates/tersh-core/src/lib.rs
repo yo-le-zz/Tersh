@@ -4,8 +4,10 @@
 pub mod admin;
 pub mod agent;
 pub mod alerts;
+pub mod b64;
 pub mod config;
 pub mod dircmp;
+pub mod discovery;
 pub mod error;
 pub mod history;
 pub mod keybindings;
@@ -16,6 +18,7 @@ pub mod metrics;
 pub mod model;
 pub mod paths;
 pub mod plugin;
+pub mod pluginvault;
 pub mod repo;
 pub mod ssh_config;
 pub mod theme;

@@ -43,6 +43,114 @@ pub fn parse_hex(s: &str) -> Result<(u8, u8, u8)> {
     Ok((p(0)?, p(2)?, p(4)?))
 }
 
+pub const ROLE_NAMES: [&str; 9] = [
+    "background",
+    "foreground",
+    "accent",
+    "muted",
+    "success",
+    "warning",
+    "error",
+    "border",
+    "selection",
+];
+
+impl Colors {
+    pub fn get(&self, i: usize) -> &str {
+        match i {
+            0 => &self.background,
+            1 => &self.foreground,
+            2 => &self.accent,
+            3 => &self.muted,
+            4 => &self.success,
+            5 => &self.warning,
+            6 => &self.error,
+            7 => &self.border,
+            _ => &self.selection,
+        }
+    }
+
+    pub fn set(&mut self, i: usize, hex: String) {
+        match i {
+            0 => self.background = hex,
+            1 => self.foreground = hex,
+            2 => self.accent = hex,
+            3 => self.muted = hex,
+            4 => self.success = hex,
+            5 => self.warning = hex,
+            6 => self.error = hex,
+            7 => self.border = hex,
+            _ => self.selection = hex,
+        }
+    }
+
+    /// Builds colors from a JSON object with the nine role names (all required, `#rrggbb`).
+    pub fn from_json(v: &serde_json::Value) -> Result<Colors> {
+        let mut c = Colors {
+            background: String::new(),
+            foreground: String::new(),
+            accent: String::new(),
+            muted: String::new(),
+            success: String::new(),
+            warning: String::new(),
+            error: String::new(),
+            border: String::new(),
+            selection: String::new(),
+        };
+        for (i, role) in ROLE_NAMES.iter().enumerate() {
+            let hex = v
+                .get(role)
+                .and_then(|x| x.as_str())
+                .ok_or_else(|| Error::Invalid(format!("missing color '{role}'")))?;
+            parse_hex(hex)?;
+            c.set(i, hex.to_lowercase());
+        }
+        Ok(c)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (i, role) in ROLE_NAMES.iter().enumerate() {
+            m.insert(
+                (*role).to_string(),
+                serde_json::Value::String(self.get(i).to_string()),
+            );
+        }
+        serde_json::Value::Object(m)
+    }
+}
+
+fn luminance(hex: &str) -> f64 {
+    let (r, g, b) = parse_hex(hex).unwrap_or((0, 0, 0));
+    let f = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+}
+
+/// WCAG contrast ratio between two `#rrggbb` colors (1.0 to 21.0).
+pub fn contrast(a: &str, b: &str) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// File-name friendly version of a theme name.
+pub fn slug(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.trim_matches('-').to_string()
+}
+
 impl Theme {
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
@@ -185,6 +293,16 @@ mod tests {
         let mut t = Theme::builtin().remove(0);
         t.name = "../evil".into();
         assert!(t.validate().is_err());
+    }
+
+    #[test]
+    fn contrast_and_slug() {
+        assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 0.01);
+        assert!(contrast("#777777", "#777777") < 1.01);
+        assert_eq!(slug("My Theme!"), "my-theme");
+        let t = Theme::builtin().remove(0);
+        assert_eq!(Colors::from_json(&t.colors.to_json()).unwrap(), t.colors);
+        assert!(Colors::from_json(&serde_json::json!({"background": "#000000"})).is_err());
     }
 
     #[test]

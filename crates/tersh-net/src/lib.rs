@@ -227,6 +227,88 @@ pub fn import_theme(src: &Path, themes_dir: &Path, tersh_version: &str) -> Resul
     Ok(t.name)
 }
 
+/// HTTPS anywhere; plain HTTP only towards this machine or private network addresses.
+pub fn http_url_ok(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(h) = host.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host.rsplit_once(':')
+            .map(|(h, _)| h)
+            .filter(|h| !h.contains(':'))
+            .unwrap_or(host)
+    };
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| tersh_core::discovery::is_private(&ip))
+}
+
+pub struct HttpReply {
+    pub status: u16,
+    pub body: String,
+}
+
+/// An HTTP request made on behalf of a plugin: limited methods, sizes and time.
+pub fn http_request(
+    method: &str,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: Option<&str>,
+    timeout_secs: u64,
+) -> Result<HttpReply> {
+    if !http_url_ok(url) {
+        return Err(Error::Invalid(
+            "only https is allowed (plain http only for localhost and private addresses)".into(),
+        ));
+    }
+    if body.is_some_and(|b| b.len() > 1024 * 1024) {
+        return Err(Error::Invalid("request body is larger than 1 MB".into()));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(timeout_secs.clamp(1, 300))))
+        .max_redirects(3)
+        .http_status_as_error(false)
+        .user_agent(concat!("tersh/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let resp = match method.to_uppercase().as_str() {
+        "GET" => {
+            let mut r = agent.get(url);
+            for (k, v) in headers {
+                r = r.header(k, v);
+            }
+            r.call()
+        }
+        "POST" => {
+            let mut r = agent.post(url);
+            for (k, v) in headers {
+                r = r.header(k, v);
+            }
+            r.send(body.unwrap_or(""))
+        }
+        _ => return Err(Error::Invalid("method must be GET or POST".into())),
+    }
+    .map_err(|e| Error::Net(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .into_body()
+        .into_with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| Error::Net(e.to_string()))?;
+    Ok(HttpReply {
+        status,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +391,48 @@ mod tests {
         uninstall_theme("nord", dir.path()).unwrap();
         assert!(installed_themes(dir.path()).is_empty());
         assert!(uninstall_theme("../x", dir.path()).is_err());
+    }
+
+    #[test]
+    fn http_policy_and_roundtrip() {
+        assert!(http_url_ok("https://api.example.com/v1"));
+        for ok in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080/x",
+            "http://192.168.1.20:1234",
+            "http://[::1]:80/",
+        ] {
+            assert!(http_url_ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://example.com",
+            "http://8.8.8.8/",
+            "ftp://x",
+            "file:///etc/passwd",
+            "http://evil.localhost.example.com",
+        ] {
+            assert!(!http_url_ok(bad), "{bad}");
+        }
+        let base = serve(vec![("/ok", b"pong".to_vec())]);
+        let r = http_request("GET", &format!("{base}/ok"), &Default::default(), None, 5).unwrap();
+        assert_eq!((r.status, r.body.as_str()), (200, "pong"));
+        let r = http_request(
+            "GET",
+            &format!("{base}/missing"),
+            &Default::default(),
+            None,
+            5,
+        )
+        .unwrap();
+        assert_eq!(r.status, 404, "error statuses are returned, not raised");
+        assert!(http_request(
+            "DELETE",
+            &format!("{base}/ok"),
+            &Default::default(),
+            None,
+            5
+        )
+        .is_err());
     }
 
     #[test]

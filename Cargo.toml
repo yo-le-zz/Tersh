@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/tersh-core", "crates/tersh-ssh", "crates/tersh-plugin", "crates/tersh-plugins", "crates/tersh-net", "crates/tersh-agent", "crates/tersh-tui"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["yolezz"]
 license = "MIT"
@@ -23,6 +23,6 @@ getrandom = "0.4"
 tersh-core = { path = "crates/tersh-core" }
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true

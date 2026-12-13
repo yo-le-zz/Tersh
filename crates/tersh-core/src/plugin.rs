@@ -25,12 +25,31 @@ pub enum Permission {
     Events,
     /// Expose or call functions of other plugins.
     InterPlugin,
+    /// Add, change and remove servers (never secrets).
+    ServersWrite,
+    /// Connect to and disconnect from servers.
+    Connections,
+    /// Read and change application settings.
+    Config,
+    /// Read, preview and save themes.
+    Themes,
+    /// A private encrypted store for the plugin (derived key per plugin).
+    Vault,
+    /// HTTP requests made by Tersh on behalf of the plugin.
+    Network,
 }
 
 impl Permission {
     /// Sensitive permissions are highlighted in the confirmation dialog.
     pub fn is_sensitive(self) -> bool {
-        matches!(self, Permission::SshExec | Permission::Sftp)
+        matches!(
+            self,
+            Permission::SshExec
+                | Permission::Sftp
+                | Permission::ServersWrite
+                | Permission::Connections
+                | Permission::Network
+        )
     }
 }
 
@@ -51,6 +70,9 @@ pub struct Manifest {
     /// Arguments for the entry point (only used with the built-in `@self` entry).
     #[serde(default)]
     pub args: Vec<String>,
+    /// Human readable explanation of how to use the plugin (shown in the Plugins screen).
+    #[serde(default)]
+    pub usage: String,
     #[serde(default)]
     pub permissions: BTreeSet<Permission>,
     /// Other plugin ids, with a version requirement.
@@ -215,9 +237,97 @@ pub enum PluginRequest {
     /// Names of the available themes and the current one.
     ListThemes,
     /// Opens a text dialog in the UI.
+    /// Opens a text dialog; the reply is sent when the user closes it.
     ShowText {
         title: String,
         text: String,
+    },
+    /// Asks the user for a line of text; the reply holds `text` (null when cancelled).
+    AskUser {
+        title: String,
+        #[serde(default)]
+        default: String,
+        #[serde(default)]
+        secret: bool,
+    },
+    GetTheme {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Temporarily applies colors (live preview); `colors: null` reverts.
+    PreviewTheme {
+        #[serde(default)]
+        colors: Option<serde_json::Value>,
+    },
+    SaveTheme {
+        name: String,
+        colors: serde_json::Value,
+    },
+    GetConfig,
+    SetConfig {
+        key: String,
+        value: serde_json::Value,
+    },
+    AddServer {
+        name: String,
+        host: String,
+        user: String,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        key_path: Option<String>,
+    },
+    UpdateServer {
+        server_id: String,
+        #[serde(default)]
+        changes: serde_json::Value,
+    },
+    RemoveServer {
+        server_id: String,
+    },
+    Connect {
+        server_id: String,
+    },
+    Disconnect {
+        server_id: String,
+    },
+    Goto {
+        screen: String,
+    },
+    ActiveServer,
+    SftpRead {
+        server_id: String,
+        path: String,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    SftpWrite {
+        server_id: String,
+        path: String,
+        text: String,
+    },
+    VaultGet {
+        key: String,
+    },
+    VaultSet {
+        key: String,
+        value: String,
+    },
+    VaultDelete {
+        key: String,
+    },
+    VaultList,
+    HttpRequest {
+        method: String,
+        url: String,
+        #[serde(default)]
+        headers: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
     },
     GetMetrics {
         server_id: String,
@@ -274,7 +384,19 @@ impl PluginRequest {
         use PluginRequest::*;
         match self {
             Hello { .. } => None,
-            ListThemes | ShowText { .. } => Some(Permission::Ui),
+            ListThemes | ShowText { .. } | AskUser { .. } | Goto { .. } => Some(Permission::Ui),
+            GetTheme { .. } | PreviewTheme { .. } | SaveTheme { .. } => Some(Permission::Themes),
+            GetConfig | SetConfig { .. } => Some(Permission::Config),
+            AddServer { .. } | UpdateServer { .. } | RemoveServer { .. } => {
+                Some(Permission::ServersWrite)
+            }
+            Connect { .. } | Disconnect { .. } => Some(Permission::Connections),
+            ActiveServer => Some(Permission::ServersRead),
+            SftpRead { .. } | SftpWrite { .. } => Some(Permission::Sftp),
+            VaultGet { .. } | VaultSet { .. } | VaultDelete { .. } | VaultList => {
+                Some(Permission::Vault)
+            }
+            HttpRequest { .. } => Some(Permission::Network),
             AddCommand { .. }
             | AddView { .. }
             | AddPanel { .. }

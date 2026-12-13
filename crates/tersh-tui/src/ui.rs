@@ -329,7 +329,7 @@ fn level(v: f64, p: &Pal) -> Color {
 }
 
 /// Text bar such as `██████░░░░  62%`; "n/a" when the metric is unavailable.
-fn bar(v: Option<f64>, width: usize, p: &Pal) -> Line<'static> {
+pub fn bar(v: Option<f64>, width: usize, p: &Pal) -> Line<'static> {
     match v {
         None => Line::styled("n/a", Style::default().fg(p.muted)),
         Some(v) => {
@@ -652,7 +652,7 @@ fn dashboard(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
         .split(area);
     f.render_widget(
         Paragraph::new(
-            " ↑/↓ choose server · + / - refresh · c comparison matrix · s DISCONNECT this server",
+            " ↑/↓ choose server · + / - refresh · c comparison matrix · x agent details · s DISCONNECT this server",
         )
         .style(Style::default().fg(p.muted)),
         parts[0],
@@ -672,7 +672,11 @@ fn dashboard(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             .and_then(|a| conns.iter().find(|c| &c.server.id == a))
             .or(conns.first())
         {
-            detail(f, app, c, split[1], p);
+            if app.ext_view && c.agent_ext.is_some() {
+                ui_more::ext_detail(f, c, split[1], p);
+            } else {
+                detail(f, app, c, split[1], p);
+            }
         }
     }
     f.render_widget(

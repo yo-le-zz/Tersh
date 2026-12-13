@@ -15,8 +15,8 @@ echo @@uptime; cat /proc/uptime 2>/dev/null; \
 echo @@disk; df -kP / 2>/dev/null | tail -n 1; \
 echo @@net; cat /proc/net/dev 2>/dev/null; \
 echo @@temp; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null; \
-echo @@gpu; nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1; \
-echo @@procs; ps -e 2>/dev/null | wc -l; \
+echo @@gpu; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1; \
+echo @@procs; echo $(( $(ls -d /proc/[0-9]* 2>/dev/null | wc -l) + 1 )); \
 echo @@end";
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

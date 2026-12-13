@@ -13,3 +13,39 @@ path = "src/main.rs"
 [dependencies]
 tersh-core.workspace = true
 serde_json.workspace = true
+
+[package.metadata.deb]
+name = "tersh-agent"
+maintainer = "yolezz"
+section = "admin"
+priority = "optional"
+extended-description = "Optional agent for Tersh: records detailed server statistics (per core, per process, disks, network, GPU) with a persistent history, and can announce the machine on the local network. Installed as a systemd service."
+assets = [
+    ["target/release/tersh-agent", "usr/bin/", "755"],
+    ["../../packaging/agent/tersh-agent.conf", "etc/tersh-agent.conf", "644"],
+    ["../../LICENSE", "usr/share/doc/tersh-agent/copyright", "644"],
+]
+conf-files = ["/etc/tersh-agent.conf"]
+maintainer-scripts = "../../packaging/agent/deb"
+systemd-units = { unit-scripts = "../../packaging/agent", unit-name = "tersh-agent", enable = true, start = true, restart-after-upgrade = true }
+
+[package.metadata.generate-rpm]
+name = "tersh-agent"
+assets = [
+    { source = "target/release/tersh-agent", dest = "/usr/bin/tersh-agent", mode = "755" },
+    { source = "packaging/agent/tersh-agent.service", dest = "/usr/lib/systemd/system/tersh-agent.service", mode = "644" },
+    { source = "packaging/agent/tersh-agent.conf", dest = "/etc/tersh-agent.conf", mode = "644", config = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/tersh-agent/LICENSE", mode = "644", license = true },
+]
+post_install_script = """
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl enable --now tersh-agent >/dev/null 2>&1 || true
+"""
+pre_uninstall_script = """
+if [ "$1" = "0" ]; then
+  systemctl disable --now tersh-agent >/dev/null 2>&1 || true
+fi
+"""
+post_uninstall_script = """
+systemctl daemon-reload >/dev/null 2>&1 || true
+"""

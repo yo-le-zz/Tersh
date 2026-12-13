@@ -1,7 +1,7 @@
 //! Admin toolkit: ready-made read-only commands for the Admin shell (Ctrl+T).
 
+use crate::common::{register, StaticUi};
 use crate::sdk;
-use serde_json::json;
 use std::time::Duration;
 
 const TOOLS: &[(&str, &str, &str)] = &[
@@ -45,14 +45,19 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("lsblk", "Block devices", "lsblk"),
 ];
 
+pub fn ui() -> StaticUi {
+    StaticUi {
+        admin_tools: TOOLS
+            .iter()
+            .map(|(n, t, c)| (n.to_string(), t.to_string(), c.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 pub fn run() -> Result<(), String> {
     let mut h = sdk::connect("admin-toolkit")?;
-    for (name, title, command) in TOOLS {
-        h.call(
-            "add_admin_tool",
-            json!({ "name": name, "title": title, "command": command }),
-        )?;
-    }
+    register(&mut h, &ui())?;
     // Nothing else to do: keep the process alive so the tools stay registered.
     loop {
         h.next_event(Duration::from_secs(3600))?;

@@ -1,5 +1,6 @@
 //! Theme plugins: rotate themes by command, or follow day and night.
 
+use crate::common::{register, StaticUi};
 use crate::sdk::{self, Host};
 use serde_json::json;
 use std::time::Duration;
@@ -37,15 +38,17 @@ pub fn pick(names: &[String], current: &str, action: &str, seed: u64) -> Option<
     })
 }
 
-pub fn rotator() -> Result<(), String> {
-    let mut h = sdk::connect("theme-rotator")?;
-    for (n, t) in [
+pub fn rotator_ui() -> StaticUi {
+    StaticUi::commands(&[
         ("next", "Next theme"),
         ("prev", "Previous theme"),
         ("random", "Random theme"),
-    ] {
-        h.call("add_command", json!({ "name": n, "title": t }))?;
-    }
+    ])
+}
+
+pub fn rotator() -> Result<(), String> {
+    let mut h = sdk::connect("theme-rotator")?;
+    register(&mut h, &rotator_ui())?;
     loop {
         let Some(ev) = h.next_event(Duration::from_secs(3600))? else {
             continue;

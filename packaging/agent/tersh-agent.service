@@ -1,0 +1,17 @@
+[Unit]
+Description=Tersh agent (metrics history)
+Documentation=https://github.com/yo-le-zz/Tersh
+After=network.target
+
+[Service]
+EnvironmentFile=-/etc/tersh-agent.conf
+ExecStart=/usr/bin/tersh-agent run $TERSH_AGENT_ARGS
+Restart=on-failure
+DynamicUser=yes
+StateDirectory=tersh-agent
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

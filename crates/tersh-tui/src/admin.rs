@@ -421,6 +421,16 @@ impl App {
         };
         match k.code {
             KeyCode::Char('r') => self.agent_refresh(&id),
+            KeyCode::Char('d') => ask(
+                self,
+                "Download and install the agent ON THE SERVER with one command (the server needs internet access)",
+                sudo.map(agent::cmd_install_oneliner),
+            ),
+            KeyCode::Char('D') => ask(
+                self,
+                "Download and install the agent on the server, discoverable on the LAN (answers UDP 47474 from private addresses)",
+                sudo.map(|s| agent::cmd_install_oneliner_with(s, "--discoverable")),
+            ),
             KeyCode::Char('i') => {
                 if !self.admin.caps.get(&id).is_some_and(|c| c.has("systemctl")) {
                     self.notify("automatic installation needs systemd; see docs/agent.md for the manual install", true);
@@ -527,6 +537,18 @@ impl App {
         c.live.history = hist;
         let n = samples.len();
         self.notify(format!("agent history loaded ({n} samples)"), false);
+        // From now on poll the agent: one cheap call returns the detailed sample.
+        let info = self
+            .conns
+            .get(&id)
+            .map(|c| (c.session.clone(), c.server.refresh_secs));
+        if let Some((session, refresh)) = info {
+            let task = self.spawn_metrics(&id, session, refresh, true);
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.live.task.abort();
+                c.live.task = task;
+            }
+        }
     }
 
     pub fn agent_install(&mut self, id: &str) {

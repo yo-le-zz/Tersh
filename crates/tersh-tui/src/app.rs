@@ -13,23 +13,25 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tersh_core::admin::{Caps, Module, Planned, Table};
-use tersh_core::agent::Sample;
+use tersh_core::agent::{Extended, Sample};
 use tersh_core::alerts::{self, Metric};
 use tersh_core::config::Config;
+use tersh_core::discovery::Device;
 use tersh_core::history::History as ConnHistory;
 use tersh_core::keybindings::{self, KeySpec};
 use tersh_core::metrics::{self, Derived, History, Snapshot};
 use tersh_core::model::{Auth, Inventory, Server, Workspace};
-use tersh_core::plugin::Permission;
+use tersh_core::plugin::{HostMessage, Permission};
 use tersh_core::theme::Theme;
 use tersh_core::vault::Vault;
 use tersh_core::{keystore, ssh_config, tpm, Paths};
 use tersh_net::{Offer, Preview};
-use tersh_plugin::{PluginCall, PluginHandle, Store};
+use tersh_plugin::{Installed, PluginCall, PluginHandle, Store};
 use tersh_ssh::sftp::RemoteEntry;
 use tersh_ssh::{AuthSecrets, ExecOutput, Session, SftpSession, ShellCmd, ShellEvent, SshError};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +114,8 @@ pub enum Ev {
     PluginStarted(String, PluginHandle),
     PluginFailed(String, String),
     Notice(String, bool),
+    Devices(Vec<Device>),
+    AgentExt(String, Extended),
 }
 
 pub struct Live {
@@ -145,6 +149,7 @@ pub struct Conn {
     pub sftp: Option<SftpState>,
     pub sftp_opening: bool,
     pub agent: bool,
+    pub agent_ext: Option<Extended>,
 }
 
 pub struct Form {
@@ -156,6 +161,13 @@ pub struct Form {
 pub enum Pending {
     Connect(String),
     Save(Box<util::NewServer>),
+    Unlock,
+}
+
+/// What a plugin is waiting for while a dialog is open.
+pub enum DialogKind {
+    Ask,
+    Text,
 }
 
 pub enum ConfirmAction {
@@ -189,6 +201,10 @@ pub enum PromptKind {
     InstallPluginArchive,
     KeyFolder(Box<crate::auth::Draft>),
     KeyManual(Box<crate::auth::Draft>),
+    PluginAsk(bool),
+    ScanSubnet,
+    MakerHex,
+    MakerSave,
 }
 
 #[derive(Clone)]
@@ -200,6 +216,10 @@ pub enum PalAction {
     Help,
     Quit,
     Disconnect(String),
+    UnlockVault,
+    Doc(usize),
+    Discover,
+    ThemeMaker,
     History,
     Workspaces,
     PluginCommand(String, String),
@@ -272,6 +292,11 @@ pub enum Modal {
         draft: Box<crate::auth::Draft>,
         kind: crate::auth::SecretKind,
     },
+    Devices {
+        devices: Vec<Device>,
+        sel: usize,
+        scanning: bool,
+    },
 }
 
 pub struct Notice {
@@ -332,6 +357,16 @@ pub struct App {
     pub catalog_errors: Vec<String>,
     pub catalog_loading: bool,
     pub settings_sel: usize,
+    pub dirty: bool,
+    pub plugin_cache: Vec<Installed>,
+    pub pending_dialog: Option<(oneshot::Sender<HostMessage>, DialogKind)>,
+    pub ask_answer: Option<String>,
+    pub maker: Option<crate::maker::Maker>,
+    pub preview_theme: Option<Theme>,
+    pub announced: HashMap<(String, u16), String>,
+    pub ext_view: bool,
+    pub starting: HashSet<String>,
+    pub pending_events: HashMap<String, Vec<(String, serde_json::Value)>>,
     pub pending_edit: Option<(String, String, std::path::PathBuf)>,
     pub(crate) tx: UnboundedSender<Ev>,
     pub(crate) rx: UnboundedReceiver<Ev>,
@@ -415,6 +450,16 @@ impl App {
             catalog_errors: vec![],
             catalog_loading: false,
             settings_sel: 0,
+            dirty: true,
+            plugin_cache: Vec::new(),
+            pending_dialog: None,
+            ask_answer: None,
+            maker: None,
+            preview_theme: None,
+            announced: HashMap::new(),
+            ext_view: false,
+            starting: HashSet::new(),
+            pending_events: HashMap::new(),
             pending_edit: None,
             tx,
             rx,
@@ -423,6 +468,7 @@ impl App {
             app.notify(p, true);
         }
         app.reload_themes();
+        app.refresh_plugin_cache();
         app.start_plugins();
         if app.config.first_run {
             app.modal = Modal::Info(WELCOME.to_string());
@@ -480,6 +526,13 @@ impl App {
     }
 
     pub fn current_theme(&self) -> Theme {
+        // A theme being edited, or previewed by a plugin, is shown live.
+        if let Some(m) = &self.maker {
+            return m.theme.clone();
+        }
+        if let Some(t) = &self.preview_theme {
+            return t.clone();
+        }
         self.themes
             .iter()
             .find(|t| t.name == self.config.theme)
@@ -548,6 +601,10 @@ impl App {
 
     pub fn goto(&mut self, s: Screen) {
         self.screen = s;
+        self.dirty = true;
+        if s == Screen::Plugins {
+            self.refresh_plugin_cache();
+        }
         match s {
             Screen::Admin => self.admin_enter(),
             Screen::Plugins
@@ -563,9 +620,11 @@ impl App {
 
     pub fn drain_events(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
+            self.dirty = true;
             self.on_event(ev);
         }
         while let Ok(call) = self.plugin_calls_rx.try_recv() {
+            self.dirty = true;
             self.on_plugin_call(call);
         }
     }
@@ -694,10 +753,27 @@ impl App {
                 self.catalog_refresh();
             }
             Ev::PluginStarted(id, h) => {
-                self.notify(format!("plugin '{id}' started"), false);
+                self.starting.remove(&id);
+                if !tersh_plugins::is_lazy(&id) {
+                    self.notify(format!("plugin '{id}' started"), false);
+                }
+                // Commands issued while the plugin was starting.
+                for (name, data) in self.pending_events.remove(&id).unwrap_or_default() {
+                    h.send_direct(&name, data);
+                }
                 self.plugin_handles.insert(id, h);
             }
-            Ev::PluginFailed(id, e) => self.notify(format!("plugin '{id}': {e}"), true),
+            Ev::PluginFailed(id, e) => {
+                self.starting.remove(&id);
+                self.pending_events.remove(&id);
+                self.notify(format!("plugin '{id}': {e}"), true);
+            }
+            Ev::Devices(d) => self.on_devices(d),
+            Ev::AgentExt(id, e) => {
+                if let Some(c) = self.conns.get_mut(&id) {
+                    c.agent_ext = Some(e);
+                }
+            }
             Ev::Notice(t, e) => self.notify(t, e),
         }
     }
@@ -709,7 +785,7 @@ impl App {
         self.reconnects.remove(&id);
         self.conn_history.record(&id, &server.name, true, None);
         let _ = self.conn_history.save(&self.paths);
-        let task = self.spawn_metrics(&id, session.clone(), server.refresh_secs);
+        let task = self.spawn_metrics(&id, session.clone(), server.refresh_secs, false);
         let live = Live {
             snap: None,
             derived: Derived::default(),
@@ -728,6 +804,7 @@ impl App {
                 sftp: None,
                 sftp_opening: false,
                 agent: false,
+                agent_ext: None,
             },
         );
         self.active = Some(id.clone());
@@ -865,25 +942,52 @@ impl App {
         self.alerting.retain(|(i, m)| i != &id || now.contains(m));
     }
 
-    pub fn spawn_metrics(&self, id: &str, session: Arc<Session>, refresh: u64) -> JoinHandle<()> {
+    /// Polls one server. With the Tersh agent, one cheap `query 1` returns rich data;
+    /// otherwise one read-only probe command is used.
+    pub fn spawn_metrics(
+        &self,
+        id: &str,
+        session: Arc<Session>,
+        refresh: u64,
+        agent: bool,
+    ) -> JoinHandle<()> {
         let tx = self.tx.clone();
         let id = id.to_string();
         self.rt.spawn(async move {
             loop {
-                match session.exec(metrics::PROBE_COMMAND, 15).await {
-                    Ok(o) => {
-                        if tx
-                            .send(Ev::Metrics(id.clone(), metrics::parse(&o.stdout)))
-                            .is_err()
+                let mut sampled = false;
+                if agent {
+                    if let Ok(o) = session.exec(&tersh_core::agent::cmd_query(1), 10).await {
+                        if let Some(sample) = tersh_core::agent::parse_samples(&o.stdout)
+                            .into_iter()
+                            .next()
                         {
-                            break;
+                            if tx.send(Ev::Metrics(id.clone(), sample.snap)).is_err() {
+                                break;
+                            }
+                            if let Some(ext) = sample.ext {
+                                let _ = tx.send(Ev::AgentExt(id.clone(), ext));
+                            }
+                            sampled = true;
                         }
                     }
-                    Err(e) => {
-                        let _ = tx.send(Ev::MetricsErr(id.clone(), e.to_string()));
-                        if session.is_closed() {
-                            let _ = tx.send(Ev::Disconnected(id.clone()));
-                            break;
+                }
+                if !sampled {
+                    match session.exec(metrics::PROBE_COMMAND, 15).await {
+                        Ok(o) => {
+                            if tx
+                                .send(Ev::Metrics(id.clone(), metrics::parse(&o.stdout)))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Ev::MetricsErr(id.clone(), e.to_string()));
+                            if session.is_closed() {
+                                let _ = tx.send(Ev::Disconnected(id.clone()));
+                                break;
+                            }
                         }
                     }
                 }
@@ -1043,6 +1147,7 @@ impl App {
         match pending {
             Pending::Connect(id) => self.start_connect(&id),
             Pending::Save(n) => self.save_new_server(*n),
+            Pending::Unlock => self.notify("vault unlocked", false),
         }
     }
 
@@ -1079,6 +1184,7 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: String) {
+        self.dirty = true;
         match &mut self.modal {
             Modal::Prompt { input, .. } => {
                 input.push_str(text.trim());
@@ -1130,6 +1236,7 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) {
+        self.dirty = true;
         if !self.config.mouse || !matches!(self.modal, Modal::None) {
             return;
         }
@@ -1193,7 +1300,7 @@ impl App {
                 if self.plugin_view_catalog {
                     self.offers.len()
                 } else {
-                    self.plugins.list().len()
+                    self.plugin_cache.len()
                 }
             }
             Screen::Settings => crate::settings::rows(self).len(),
@@ -1230,6 +1337,16 @@ impl App {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
+        self.dirty = true;
+        self.on_key_inner(k);
+        // A plugin waiting on a dialog gets its answer as soon as the dialog is gone.
+        self.flush_dialog_reply();
+        if self.screen == Screen::Plugins {
+            self.refresh_plugin_cache();
+        }
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
         }
@@ -1239,6 +1356,11 @@ impl App {
         }
         if self.searching {
             self.on_search_key(k);
+            return;
+        }
+        if self.screen == Screen::Themes && self.maker.is_some() && !matches!(k.code, KeyCode::F(_))
+        {
+            self.maker_key(k);
             return;
         }
         if let KeyCode::F(n @ 1..=8) = k.code {
@@ -1404,6 +1526,7 @@ impl App {
                 }
             }
             KeyCode::Char('h') => self.show_history(),
+            KeyCode::Char('D') => self.start_discovery(None),
             KeyCode::Char('w') => self.open_workspaces(),
             KeyCode::Char('W') => self.toggle_in_workspace(),
             KeyCode::Char('<') => {
@@ -1549,6 +1672,10 @@ impl App {
     }
 
     fn dashboard_key(&mut self, k: KeyEvent) {
+        if k.code == KeyCode::Char('x') {
+            self.ext_view = !self.ext_view;
+            return;
+        }
         if k.code == KeyCode::Char('s') {
             self.disconnect_active();
             return;
@@ -1588,8 +1715,10 @@ impl App {
         srv.refresh_secs = (srv.refresh_secs as i64 + delta).clamp(1, 3600) as u64;
         let refresh = srv.refresh_secs;
         self.save_inventory();
-        if let Some(session) = self.conns.get(&id).map(|c| c.session.clone()) {
-            let task = self.spawn_metrics(&id, session, refresh);
+        if let Some((session, agent_mode)) =
+            self.conns.get(&id).map(|c| (c.session.clone(), c.agent))
+        {
+            let task = self.spawn_metrics(&id, session, refresh, agent_mode);
             if let Some(c) = self.conns.get_mut(&id) {
                 c.server.refresh_secs = refresh;
                 c.live.task.abort();
@@ -1601,6 +1730,13 @@ impl App {
 
     fn themes_key(&mut self, k: KeyEvent) {
         match k.code {
+            KeyCode::Char('n') => {
+                self.maker_open(None);
+            }
+            KeyCode::Char('m') => {
+                let t = self.themes.get(self.theme_sel).cloned();
+                self.maker_open(t);
+            }
             KeyCode::Enter => {
                 if let Some(t) = self.themes.get(self.theme_sel) {
                     self.config.theme = t.name.clone();
@@ -2076,6 +2212,11 @@ impl App {
                 }
                 _ => self.modal = Modal::PluginPerms { id, perms, sel },
             },
+            Modal::Devices {
+                devices,
+                sel,
+                scanning,
+            } => self.devices_key(k, devices, sel, scanning),
             Modal::AuthChoice { draft, sel } => self.auth_choice_key(k, draft, sel),
             Modal::KeyPicker {
                 draft,
@@ -2234,6 +2375,10 @@ impl App {
                 },
                 Err(e) => self.notify(format!("{input}: {e}"), true),
             },
+            PromptKind::PluginAsk(_) => self.ask_answer = Some(input),
+            PromptKind::ScanSubnet => self.start_discovery(Some(input)),
+            PromptKind::MakerHex => self.maker_set_hex(&input),
+            PromptKind::MakerSave => self.maker_save(&input),
             PromptKind::KeyFolder(_) | PromptKind::KeyManual(_) => self.key_prompt(kind, input),
             PromptKind::AgentDir => {
                 self.config.agent_dir = Some(input);
@@ -2274,22 +2419,41 @@ impl App {
             PalAction::Help => self.modal = Modal::Help,
             PalAction::Quit => self.quit = true,
             PalAction::Disconnect(id) => self.disconnect(&id),
+            PalAction::UnlockVault => {
+                if self.vault.is_some() || self.try_auto_unlock() {
+                    self.notify("the vault is unlocked", false);
+                } else {
+                    let create = !Vault::exists(&self.paths.vault_file());
+                    self.modal = Modal::Passphrase {
+                        create,
+                        input: String::new(),
+                        pending: Pending::Unlock,
+                    };
+                }
+            }
+            PalAction::Doc(i) => {
+                if let Some((title, text)) = crate::docs::TOPICS.get(i) {
+                    self.modal = Modal::Text {
+                        title: title.to_string(),
+                        lines: crate::docs::wrap(text, 96),
+                        scroll: 0,
+                    };
+                }
+            }
+            PalAction::Discover => self.start_discovery(None),
+            PalAction::ThemeMaker => self.maker_open(None),
             PalAction::History => self.show_history(),
             PalAction::Workspaces => self.open_workspaces(),
             PalAction::PluginCommand(p, n) => {
                 let server = self
                     .active_conn()
                     .map(|c| (c.server.id.clone(), c.server.name.clone()));
-                if let Some(h) = self.plugin_handles.get(&p) {
-                    h.send_direct(
-                        "command",
-                        serde_json::json!({
-                            "name": n,
-                            "server_id": server.as_ref().map(|s| s.0.clone()),
-                            "server_name": server.as_ref().map(|s| s.1.clone()),
-                        }),
-                    );
-                }
+                let data = serde_json::json!({
+                    "name": n,
+                    "server_id": server.as_ref().map(|s| s.0.clone()),
+                    "server_name": server.as_ref().map(|s| s.1.clone()),
+                });
+                self.send_plugin_event(&p, "command", data);
             }
             PalAction::SftpAction(p, n) => self.run_sftp_action(&p, &n),
             PalAction::AdminTab(i) => {

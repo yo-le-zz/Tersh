@@ -64,6 +64,13 @@ if [ "$OS" = "linux" ]; then
   if command -v cargo-generate-rpm >/dev/null 2>&1; then
     cargo generate-rpm -p crates/tersh-tui ${TARGET:+--target "$TARGET"} -o "$DIST/tersh-$VERSION-1.$RPMARCH.rpm"
   else echo "skip .rpm: cargo install cargo-generate-rpm"; fi
+  # The agent as real packages: they install the binary AND the systemd service.
+  if command -v cargo-deb >/dev/null 2>&1; then
+    cargo deb -p tersh-agent --no-build --no-strip ${TARGET:+--target "$TARGET"} -o "$DIST/tersh-agent_${VERSION}_${ARCH}.deb"
+  fi
+  if command -v cargo-generate-rpm >/dev/null 2>&1; then
+    cargo generate-rpm -p crates/tersh-agent ${TARGET:+--target "$TARGET"} -o "$DIST/tersh-agent-$VERSION-1.$RPMARCH.rpm"
+  fi
   echo "Arch Linux: use packaging/arch/PKGBUILD (makepkg -si)"
 fi
 

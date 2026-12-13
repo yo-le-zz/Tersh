@@ -38,9 +38,7 @@ pub fn run_script(h: &mut Host, ev: &Event, title: &str, script: &str) {
 /// Registers one palette command per entry and runs its script on demand.
 pub fn run_commands(plugin_id: &str, cmds: &[Cmd]) -> Result<(), String> {
     let mut h = sdk::connect(plugin_id)?;
-    for c in cmds {
-        h.call("add_command", json!({ "name": c.name, "title": c.title }))?;
-    }
+    register(&mut h, &cmds_ui(cmds))?;
     loop {
         let Some(ev) = h.next_event(Duration::from_secs(3600))? else {
             continue;
@@ -53,4 +51,51 @@ pub fn run_commands(plugin_id: &str, cmds: &[Cmd]) -> Result<(), String> {
             run_script(&mut h, &ev, c.title, c.script);
         }
     }
+}
+
+/// Commands, admin tools and SFTP actions a plugin registers. Known without
+/// running the plugin, so Tersh can show them and start the plugin only when needed.
+#[derive(Default, Clone)]
+pub struct StaticUi {
+    pub commands: Vec<(String, String)>,
+    pub admin_tools: Vec<(String, String, String)>,
+    pub sftp_actions: Vec<(String, String)>,
+}
+
+impl StaticUi {
+    pub fn commands(list: &[(&str, &str)]) -> Self {
+        Self {
+            commands: list
+                .iter()
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn cmds_ui(cmds: &[Cmd]) -> StaticUi {
+    StaticUi {
+        commands: cmds
+            .iter()
+            .map(|c| (c.name.to_string(), c.title.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub fn register(h: &mut Host, ui: &StaticUi) -> Result<(), String> {
+    for (n, t) in &ui.commands {
+        h.call("add_command", json!({ "name": n, "title": t }))?;
+    }
+    for (n, t, c) in &ui.admin_tools {
+        h.call(
+            "add_admin_tool",
+            json!({ "name": n, "title": t, "command": c }),
+        )?;
+    }
+    for (n, t) in &ui.sftp_actions {
+        h.call("add_sftp_action", json!({ "name": n, "title": t }))?;
+    }
+    Ok(())
 }
