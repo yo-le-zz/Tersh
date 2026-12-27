@@ -46,7 +46,7 @@ pub fn summarize(servers: &[Value], metrics: &[(String, Value)]) -> Summary {
             f(disk)
         ));
     }
-    let avg_cpu = (cpu_n > 0).then(|| cpu_sum / cpu_n as f64);
+    let avg_cpu = (cpu_n > 0).then_some(cpu_sum / cpu_n as f64);
     let mut panel = format!("{connected}/{total} connected");
     if let Some(c) = avg_cpu {
         panel += &format!(" · avg CPU {c:.0}%");
