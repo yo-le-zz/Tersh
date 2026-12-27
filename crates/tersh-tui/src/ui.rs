@@ -75,7 +75,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let titles: Vec<Line> = Screen::ALL
         .iter()
         .enumerate()
-        .map(|(i, s)| Line::from(format!(" F{} {} ", i + 1, s.title())))
+        .map(|(i, s)| {
+            let slot = format!("tab.{}", s.slug());
+            let title = app.override_text(&slot).unwrap_or(s.title());
+            Line::from(format!(" F{} {title} ", i + 1))
+        })
         .collect();
     let idx = Screen::ALL
         .iter()
@@ -102,18 +106,59 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         x += w;
     }
 
+    // Plugin panels take a few lines at the bottom of their screen.
+    let slug = app.screen.slug();
+    let panels: Vec<Line> = app
+        .plugin_ui
+        .panels
+        .iter()
+        .filter(|(_, v)| v.2 == slug)
+        .take(3)
+        .map(|((pl, _), (t, text, _))| {
+            let first = text.lines().next().unwrap_or("");
+            Line::styled(
+                format!("[{pl}] {t}: {first}"),
+                Style::default().fg(p.accent),
+            )
+        })
+        .collect();
+    let split = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(panels.len() as u16)])
+        .split(rows[1]);
+    let body = split[0];
+    f.render_widget(Paragraph::new(panels), split[1]);
+
     match app.screen {
-        Screen::Servers => servers(f, app, rows[1], &p),
-        Screen::Dashboard => dashboard(f, app, rows[1], &p),
-        Screen::Sftp => ui_more::sftp_view(f, app, rows[1], &p),
-        Screen::Terminal => terminal(f, app, rows[1], &p),
-        Screen::Admin => ui_more::admin_view(f, app, rows[1], &p),
-        Screen::Plugins => ui_more::plugins_view(f, app, rows[1], &p),
-        Screen::Themes => ui_more::themes(f, app, rows[1], &p),
-        Screen::Settings => ui_more::settings_view(f, app, rows[1], &p),
+        Screen::Servers => servers(f, app, body, &p),
+        Screen::Dashboard => dashboard(f, app, body, &p),
+        Screen::Sftp => ui_more::sftp_view(f, app, body, &p),
+        Screen::Terminal => terminal(f, app, body, &p),
+        Screen::Admin => ui_more::admin_view(f, app, body, &p),
+        Screen::Plugins => ui_more::plugins_view(f, app, body, &p),
+        Screen::Themes => ui_more::themes(f, app, body, &p),
+        Screen::Settings => ui_more::settings_view(f, app, body, &p),
+        Screen::Views => ui_more::views(f, app, body, &p),
+    }
+    if let Some(title) = app.override_text(&format!("title.{slug}")) {
+        let width = (title.chars().count() as u16 + 2).min(body.width.saturating_sub(4));
+        let area = Rect::new(body.x.saturating_add(2), body.y, width, body.height.min(1));
+        let style = Style::default().fg(p.accent);
+        f.render_widget(Paragraph::new(format!(" {title} ")).style(style), area);
     }
     status(f, app, rows[2], &p);
     ui_more::modal(f, app, area, &p);
+    scrub(f.buffer_mut());
+}
+
+/// Last line of defence: whatever its origin (file names, command output,
+/// plugin text, banners), no control character reaches the real terminal.
+fn scrub(buf: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buf.content {
+        if cell.symbol().chars().any(char::is_control) {
+            cell.set_symbol(" ");
+        }
+    }
 }
 
 fn status(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
@@ -124,10 +169,16 @@ fn status(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
         } else {
             String::new()
         };
+        let note = app
+            .transfer_notes
+            .get(label)
+            .map(|n| format!(" · {n}"))
+            .unwrap_or_default();
         Line::styled(
             format!(
-                " {}: {pct}% ({} / {}){more}",
+                " {}: {}% ({} / {}){more}{note}",
                 clip(label, 40),
+                pct.min(100),
                 util::human_bytes(*d as f64),
                 util::human_bytes(*t as f64)
             ),
@@ -152,10 +203,24 @@ fn status(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             .as_ref()
             .map(|w| format!("[{w}] "))
             .unwrap_or_default();
-        Line::styled(
-            format!(" {ws}? help   Ctrl+P palette   q quit"),
-            Style::default().fg(p.muted),
-        )
+        let slug = app.screen.slug();
+        let hint = app
+            .override_text(&format!("hint.{slug}"))
+            .or_else(|| app.override_text("hint"))
+            .unwrap_or("? help   Ctrl+P palette   q quit");
+        let mut extra: Vec<String> = app.plugin_ui.status.values().cloned().collect();
+        extra.extend(
+            app.plugin_ui
+                .actions
+                .iter()
+                .filter(|a| a.is_in("statusbar"))
+                .map(|a| match app.action_key(a) {
+                    Some(k) => format!("{k}: {}", a.title),
+                    None => format!("F10: {}", a.title),
+                }),
+        );
+        let extra: String = extra.iter().map(|e| format!("  |  {e}")).collect();
+        Line::styled(format!(" {ws}{hint}{extra}"), Style::default().fg(p.muted))
     };
     f.render_widget(Paragraph::new(line), area);
 }
@@ -636,19 +701,9 @@ fn dashboard(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
         );
         return;
     }
-    let panels: Vec<String> = app
-        .plugin_ui
-        .panels
-        .iter()
-        .map(|((pl, _), (t, text))| format!("[{pl}] {t}: {}", text.lines().next().unwrap_or("")))
-        .collect();
     let parts = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(panels.len().min(3) as u16),
-        ])
+        .constraints([Constraint::Length(1), Constraint::Min(3)])
         .split(area);
     f.render_widget(
         Paragraph::new(
@@ -679,16 +734,6 @@ fn dashboard(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             }
         }
     }
-    f.render_widget(
-        Paragraph::new(
-            panels
-                .into_iter()
-                .take(3)
-                .map(|s| Line::styled(s, Style::default().fg(p.accent)))
-                .collect::<Vec<_>>(),
-        ),
-        parts[2],
-    );
 }
 
 /// Servers side by side, one metric per row.

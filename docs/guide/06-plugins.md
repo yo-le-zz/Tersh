@@ -19,3 +19,5 @@ Diagnostics (logs, services, processes, memory, Docker, disks, network, updates,
 ## Safety
 
 Plugins are separate programs. Every request is checked against the permissions you granted; destructive commands from plugins are refused. They are not sandboxed by the OS: install only plugins you trust. Third-party plugins from unofficial repositories show a red UNVERIFIED warning.
+
+F10 (or `.`) lists the plugin actions of the current screen, F9 shows the views published by plugins, and plugin keys can be changed in Settings (F8).

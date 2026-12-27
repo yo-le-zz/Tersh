@@ -34,6 +34,11 @@ pub struct Entry {
     /// Where to read the source before installing.
     #[serde(default)]
     pub source_url: String,
+    /// Publisher key and signature (base64 Ed25519), optional.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub publisher: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -59,9 +64,8 @@ pub fn trust_of(source: &RepoSource) -> Trust {
 
 /// HTTPS only, except plain HTTP towards the local machine (development servers).
 pub fn url_allowed(url: &str) -> bool {
-    url.starts_with("https://")
-        || url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
+    crate::netguard::parse(url)
+        .is_some_and(|u| u.https || crate::netguard::is_loopback_host(&u.host))
 }
 
 pub const UNVERIFIED_WARNING: &str =
@@ -131,6 +135,32 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Verifies a downloaded artifact against the catalog hash.
+/// Checks the signature of a signed entry. Unsigned entries pass here; see
+/// `check_publisher` for the pinning of publishers.
+pub fn verify_signature(entry: &Entry) -> Result<()> {
+    if entry.publisher.is_empty() && entry.signature.is_empty() {
+        return Ok(());
+    }
+    crate::signing::verify(
+        &entry.publisher,
+        &entry.signature,
+        &entry.id,
+        &entry.version,
+        &entry.sha256,
+    )
+}
+
+/// Once an extension was installed signed, updates must keep the same publisher.
+pub fn check_publisher(pinned: Option<&str>, entry: &Entry) -> Result<()> {
+    match pinned {
+        Some(p) if p != entry.publisher => Err(Error::Invalid(format!(
+            "'{}': the publisher key changed or the signature disappeared; uninstall it first if this is expected",
+            entry.id
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub fn verify(entry: &Entry, data: &[u8]) -> Result<()> {
     let got = sha256_hex(data);
     if got.eq_ignore_ascii_case(&entry.sha256) {
@@ -159,6 +189,8 @@ mod tests {
             url: url.into(),
             sha256: sha.into(),
             source_url: String::new(),
+            publisher: String::new(),
+            signature: String::new(),
         }
     }
 

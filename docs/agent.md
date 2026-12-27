@@ -18,8 +18,8 @@ From Tersh: Admin (F5) > Agent tab. `d` runs that same command on the server for
 
 Each release contains `tersh-agent_<version>_<arch>.deb` and `tersh-agent-<version>-1.<arch>.rpm` (amd64, arm64):
 
-    sudo dpkg -i tersh-agent_1.0.1_amd64.deb          # Debian, Ubuntu
-    sudo rpm -i tersh-agent-1.0.1-1.x86_64.rpm        # Fedora, RHEL, openSUSE
+    sudo dpkg -i tersh-agent_1.0.2_amd64.deb          # Debian, Ubuntu
+    sudo rpm -i tersh-agent-1.0.2-1.x86_64.rpm        # Fedora, RHEL, openSUSE
 
 The package installs `/usr/bin/tersh-agent`, the systemd unit and `/etc/tersh-agent.conf`, and starts the service.
 

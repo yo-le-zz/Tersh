@@ -1,10 +1,15 @@
 mod admin;
 mod app;
 mod auth;
+mod cli;
+mod contrib;
 mod dash;
 mod discover;
 mod docs;
+mod features;
 mod files;
+#[cfg(test)]
+mod fuzz_ui;
 mod maker;
 mod plug;
 mod plugapi;
@@ -29,6 +34,10 @@ fn main() {
     if args.len() == 3 && args[1] == "--plugin" {
         std::process::exit(tersh_plugins::run(&args[2]));
     }
+    if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
+        cli::help();
+        return;
+    }
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("tersh {}", env!("CARGO_PKG_VERSION"));
         return;
@@ -49,7 +58,24 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let mut app = match App::new(rt.handle().clone()) {
+    if args.get(1).is_some_and(|a| a == "plugin") {
+        if let Err(e) = cli::plugin(&args[2..], rt.handle()) {
+            eprintln!("tersh: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let created = match args.get(1..).unwrap_or_default() {
+        [] => App::new(rt.handle().clone()),
+        [flag, name] if flag == "--profile" => {
+            cli::profile(name).and_then(|p| App::with_paths(rt.handle().clone(), p))
+        }
+        _ => {
+            cli::help();
+            return;
+        }
+    };
+    let mut app = match created {
         Ok(a) => a,
         Err(e) => {
             eprintln!("tersh: {e}");
@@ -63,6 +89,7 @@ fn main() {
         let _ = execute!(std::io::stdout(), EnableMouseCapture);
     }
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    tersh_ssh::sftp::set_rate_limit(app.config.rate_limit_kib.saturating_mul(1024));
     let result = run(&mut terminal, &mut app);
     app.shutdown();
     let _ = execute!(

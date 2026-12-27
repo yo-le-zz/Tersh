@@ -4,6 +4,20 @@ use crate::{paths, Error, Paths, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A port forward saved for a server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tunnel {
+    pub server: String,
+    /// Local port, on 127.0.0.1 only.
+    pub listen: u16,
+    /// `host:port` as seen by the server; empty for a SOCKS proxy.
+    #[serde(default)]
+    pub target: String,
+    /// Opened as soon as the server is connected.
+    #[serde(default)]
+    pub auto: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "d_theme")]
@@ -21,6 +35,22 @@ pub struct Config {
     /// action name -> key (e.g. "quit" -> "ctrl+q").
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
+    /// "plugin/action" -> key chosen by the user.
+    #[serde(default)]
+    pub plugin_keys: BTreeMap<String, String>,
+    /// Where alerts are sent.
+    #[serde(default)]
+    pub webhooks: Vec<crate::alerts::Webhook>,
+    #[serde(default)]
+    pub tasks: Vec<crate::runbook::Task>,
+    #[serde(default)]
+    pub tunnels: Vec<Tunnel>,
+    /// Patterns never synchronised (`*.log`, `node_modules/`).
+    #[serde(default)]
+    pub sync_excludes: Vec<String>,
+    /// Transfer speed limit in KiB/s (0: none).
+    #[serde(default)]
+    pub rate_limit_kib: u64,
     #[serde(default = "d_true")]
     pub first_run: bool,
     /// Remember the vault passphrase in the OS keystore.
@@ -70,18 +100,30 @@ fn d_alerts() -> Vec<crate::alerts::AlertRule> {
         AlertRule {
             metric: Metric::Cpu,
             threshold: 90.0,
+            for_secs: 0,
+            group: None,
+            critical: false,
         },
         AlertRule {
             metric: Metric::Memory,
             threshold: 90.0,
+            for_secs: 0,
+            group: None,
+            critical: false,
         },
         AlertRule {
             metric: Metric::Disk,
             threshold: 90.0,
+            for_secs: 0,
+            group: None,
+            critical: false,
         },
         AlertRule {
             metric: Metric::Temperature,
             threshold: 85.0,
+            for_secs: 0,
+            group: None,
+            critical: false,
         },
     ]
 }
@@ -103,6 +145,12 @@ impl Default for Config {
             graph_history_points: d_history(),
             repositories: d_repo(),
             keybindings: BTreeMap::new(),
+            plugin_keys: BTreeMap::new(),
+            webhooks: Vec::new(),
+            tasks: Vec::new(),
+            tunnels: Vec::new(),
+            sync_excludes: Vec::new(),
+            rate_limit_kib: 0,
             first_run: true,
             keystore: false,
             tpm: false,

@@ -22,6 +22,8 @@ pub struct ExecOutput {
     pub code: Option<u32>,
 }
 
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 type Failure = Arc<Mutex<Option<SshError>>>;
 
 struct Client {
@@ -74,12 +76,25 @@ impl client::Handler for Client {
 
 pub struct Session {
     handle: Handle<Client>,
+    /// The jump host this session goes through, kept open as long as it lives.
+    _via: Option<Arc<Session>>,
 }
 
 impl Session {
     /// Connects and authenticates. Host keys are always verified against
     /// `known`; unknown or changed keys abort with a dedicated error.
     pub async fn connect(
+        server: &Server,
+        secrets: &AuthSecrets,
+        known: &KnownHosts,
+    ) -> Result<Self, SshError> {
+        Self::connect_via(None, server, secrets, known).await
+    }
+
+    /// Like `connect`, reaching the server through `via` (ProxyJump). The host
+    /// key of every hop is checked against its own name and port.
+    pub async fn connect_via(
+        via: Option<Arc<Session>>,
         server: &Server,
         secrets: &AuthSecrets,
         known: &KnownHosts,
@@ -98,11 +113,16 @@ impl Session {
         });
         let timeout = server.connect_timeout_secs.max(1);
         let addr = (server.host.as_str(), server.port);
-        let connected = tokio::time::timeout(
-            Duration::from_secs(timeout),
-            client::connect(config, addr, client),
-        )
-        .await;
+        let dial = async {
+            match &via {
+                None => client::connect(config, addr, client).await,
+                Some(jump) => {
+                    let stream = jump.direct(&server.host, server.port).await?;
+                    client::connect_stream(config, stream, client).await
+                }
+            }
+        };
+        let connected = tokio::time::timeout(Duration::from_secs(timeout), dial).await;
         let mut handle = match connected {
             Err(_) => return Err(SshError::Timeout(timeout)),
             Ok(Err(e)) => {
@@ -118,7 +138,20 @@ impl Session {
         if !ok {
             return Err(SshError::Auth("the server rejected the credentials".into()));
         }
-        Ok(Self { handle })
+        Ok(Self { handle, _via: via })
+    }
+
+    /// A TCP connection made by the server on our behalf.
+    pub async fn direct(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<russh::ChannelStream<client::Msg>, russh::Error> {
+        let ch = self
+            .handle
+            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+            .await?;
+        Ok(ch.into_stream())
     }
 
     /// Runs one command, collecting output. A timeout is mandatory so a
@@ -136,6 +169,11 @@ impl Session {
             let mut out = ExecOutput::default();
             let (mut so, mut se) = (Vec::new(), Vec::new());
             while let Some(msg) = ch.wait().await {
+                if so.len() + se.len() > MAX_OUTPUT {
+                    return Err(SshError::Channel(
+                        "command output is larger than 16 MB".into(),
+                    ));
+                }
                 match msg {
                     ChannelMsg::Data { data } => so.extend_from_slice(&data),
                     ChannelMsg::ExtendedData { data, .. } => se.extend_from_slice(&data),

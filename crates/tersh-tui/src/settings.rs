@@ -19,6 +19,7 @@ pub enum Row {
     Repo(usize),
     AddRepo,
     Key(&'static str),
+    PluginKey(String),
     AgentDir,
 }
 
@@ -37,6 +38,7 @@ pub fn rows(app: &App) -> Vec<Row> {
     v.push(Row::AddRepo);
     v.extend(ACTIONS.iter().map(|(n, _, _)| Row::Key(n)));
     v.push(Row::AgentDir);
+    v.extend(app.plugin_ui.actions.iter().map(|a| Row::PluginKey(a.id())));
     v
 }
 
@@ -97,6 +99,18 @@ pub fn label(app: &App, r: &Row) -> String {
                     .unwrap_or_default()
             });
             format!("Key '{a}': {spec}  (Enter to rebind)")
+        }
+        Row::PluginKey(id) => {
+            let key = app
+                .plugin_ui
+                .actions
+                .iter()
+                .find(|a| &a.id() == id)
+                .and_then(|a| app.action_key(a));
+            format!(
+                "Plugin key '{id}': {}  (Enter to rebind, empty resets)",
+                key.as_deref().unwrap_or("none")
+            )
         }
         Row::AgentDir => format!(
             "Agent binaries folder: {}",
@@ -196,6 +210,14 @@ impl App {
                 };
                 return;
             }
+            Row::PluginKey(id) if toggle => {
+                self.modal = Modal::Prompt {
+                    title: format!("New key for '{id}' (e.g. ctrl+g, f11)"),
+                    input: String::new(),
+                    kind: PromptKind::Rebind(id),
+                };
+                return;
+            }
             Row::AgentDir if toggle => {
                 self.modal = Modal::Prompt {
                     title: "Folder with tersh-agent-linux-<arch> binaries".into(),
@@ -211,6 +233,14 @@ impl App {
 }
 
 /// (label, action) pairs matching `q`, in display order.
+/// "prefix: words" keeps the entries starting with the prefix that contain the words.
+fn matches_query(label: &str, q: &str) -> bool {
+    match q.split_once("]:") {
+        Some((prefix, rest)) => label.starts_with(prefix) && label.contains(rest.trim()),
+        None => label.contains(q),
+    }
+}
+
 pub fn palette_items(app: &App, q: &str) -> Vec<(String, PalAction)> {
     let mut all: Vec<(String, PalAction)> = Vec::new();
     for s in Screen::ALL {
@@ -221,6 +251,7 @@ pub fn palette_items(app: &App, q: &str) -> Vec<(String, PalAction)> {
     all.push(("Recent connections".into(), PalAction::History));
     all.push(("Workspaces".into(), PalAction::Workspaces));
     all.push(("Help".into(), PalAction::Help));
+    all.extend(App::tool_entries());
     all.push(("Quit".into(), PalAction::Quit));
     all.push((
         "Unlock vault (needed by plugins that store data)".into(),
@@ -269,8 +300,24 @@ pub fn palette_items(app: &App, q: &str) -> Vec<(String, PalAction)> {
         ));
     }
     let q = q.to_lowercase();
+    for a in &app.plugin_ui.actions {
+        let run = || PalAction::PluginAction(a.plugin.clone(), a.name.clone());
+        if a.is_in("palette") {
+            all.push((format!("Plugin {}: {}", a.plugin, a.title), run()));
+        }
+        // Screen menus ("Action [screen]:") stay out of the general list.
+        if q.starts_with("action [") {
+            let place = app.screen.slug();
+            if a.is_in(place) || a.is_in("statusbar") {
+                all.push((
+                    format!("Action [{place}]: {} ({})", a.title, a.plugin),
+                    run(),
+                ));
+            }
+        }
+    }
     all.into_iter()
-        .filter(|(l, _)| q.is_empty() || l.to_lowercase().contains(&q))
+        .filter(|(l, _)| matches_query(&l.to_lowercase(), &q))
         .take(14)
         .collect()
 }

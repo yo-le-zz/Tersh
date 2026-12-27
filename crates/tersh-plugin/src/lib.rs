@@ -5,6 +5,7 @@
 //! reaches the application, so a plugin can never touch secrets or run
 //! operations it was not granted.
 
+pub mod dev;
 pub mod host;
 pub mod install;
 pub mod store;

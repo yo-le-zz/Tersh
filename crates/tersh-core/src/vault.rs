@@ -1,6 +1,8 @@
 //! Encrypted local vault.
 //!
-//! File layout: `magic(6) | salt(16) | nonce(24) | ciphertext`.
+//! File layout: `TERSH2 | m_cost | t_cost | lanes (u32 LE) | salt(16) | nonce(24) | ciphertext`.
+//! `TERSH1` files (same without the three parameters) are still readable and are
+//! rewritten as `TERSH2` at the next save.
 //! The key comes from the passphrase with Argon2id; encryption is
 //! XChaCha20-Poly1305 with the header as associated data. Decrypted values are
 //! zeroized when dropped. The passphrase itself can be protected by the OS
@@ -16,19 +18,26 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
-const MAGIC: &[u8; 6] = b"TERSH1";
+const MAGIC_V1: &[u8; 6] = b"TERSH1";
+const MAGIC: &[u8; 6] = b"TERSH2";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
-const HEADER_LEN: usize = 6 + SALT_LEN + NONCE_LEN;
+const HEADER_LEN: usize = 6 + 12 + SALT_LEN + NONCE_LEN;
 
-fn kdf_params() -> Result<Params> {
-    // 64 MiB, 3 passes, 1 lane: sensible interactive defaults.
-    Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| Error::Vault(e.to_string()))
+/// 64 MiB, 3 passes, 1 lane: sensible interactive defaults.
+const KDF: [u32; 3] = [64 * 1024, 3, 1];
+
+fn kdf_params([m, t, p]: [u32; 3]) -> Result<Params> {
+    // The file is not authenticated yet: bound what it can make us compute.
+    if !(8 * 1024..=1024 * 1024).contains(&m) || !(1..=16).contains(&t) || !(1..=16).contains(&p) {
+        return Err(Error::Vault("unreasonable key derivation settings".into()));
+    }
+    Params::new(m, t, p, Some(32)).map_err(|e| Error::Vault(e.to_string()))
 }
 
-fn derive(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+fn derive(passphrase: &str, salt: &[u8], params: [u32; 3]) -> Result<Zeroizing<[u8; 32]>> {
     let mut key = Zeroizing::new([0u8; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, kdf_params()?)
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, kdf_params(params)?)
         .hash_password_into(passphrase.as_bytes(), salt, &mut *key)
         .map_err(|e| Error::Vault(e.to_string()))?;
     Ok(key)
@@ -86,13 +95,28 @@ impl Vault {
 
     pub fn open(path: &Path, passphrase: &str) -> Result<Self> {
         let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-        if data.len() < HEADER_LEN + 16 || &data[..6] != MAGIC {
-            return Err(Error::Vault("not a Tersh vault file".into()));
+        let bad = || Error::Vault("not a Tersh vault file".into());
+        let (params, fields) = match data.get(..6) {
+            Some(m) if m == MAGIC_V1 => (KDF, 6),
+            Some(m) if m == MAGIC => {
+                let mut p = [0u32; 3];
+                for (i, v) in p.iter_mut().enumerate() {
+                    let at = 6 + 4 * i;
+                    let b = data.get(at..at + 4).ok_or_else(bad)?;
+                    *v = u32::from_le_bytes(b.try_into().map_err(|_| bad())?);
+                }
+                (p, 18)
+            }
+            _ => return Err(bad()),
+        };
+        let header_len = fields + SALT_LEN + NONCE_LEN;
+        if data.len() < header_len + 16 {
+            return Err(bad());
         }
-        let (header, ct) = data.split_at(HEADER_LEN);
-        let salt = &header[6..6 + SALT_LEN];
-        let nonce = &header[6 + SALT_LEN..];
-        let key = derive(passphrase, salt)?;
+        let (header, ct) = data.split_at(header_len);
+        let salt = &header[fields..fields + SALT_LEN];
+        let nonce = &header[fields + SALT_LEN..];
+        let key = derive(passphrase, salt, params)?;
         let cipher =
             XChaCha20Poly1305::new_from_slice(&*key).map_err(|e| Error::Vault(e.to_string()))?;
         let nonce = chacha20poly1305::XNonce::try_from(nonce)
@@ -119,11 +143,14 @@ impl Vault {
     pub fn save(&self, path: &Path) -> Result<()> {
         let salt = random::<SALT_LEN>()?;
         let nonce_bytes = random::<NONCE_LEN>()?;
-        let key = derive(&self.passphrase, &salt)?;
+        let key = derive(&self.passphrase, &salt, KDF)?;
         let cipher =
             XChaCha20Poly1305::new_from_slice(&*key).map_err(|e| Error::Vault(e.to_string()))?;
         let mut header = Vec::with_capacity(HEADER_LEN);
         header.extend_from_slice(MAGIC);
+        for v in KDF {
+            header.extend_from_slice(&v.to_le_bytes());
+        }
         header.extend_from_slice(&salt);
         header.extend_from_slice(&nonce_bytes);
         let nonce = chacha20poly1305::XNonce::try_from(&nonce_bytes[..])
@@ -222,5 +249,39 @@ mod tests {
     fn short_passphrase_refused_and_debug_hides_secret() {
         assert!(Vault::create("short").is_err());
         assert_eq!(format!("{:?}", Secret::new("x")), "Secret(***)");
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn a_tersh1_vault_is_still_read_and_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("v");
+        let (salt, nonce) = ([1u8; SALT_LEN], [2u8; NONCE_LEN]);
+        let key = derive("passphrase-1", &salt, KDF).unwrap();
+        let mut out = MAGIC_V1.to_vec();
+        out.extend_from_slice(&salt);
+        out.extend_from_slice(&nonce);
+        let ct = XChaCha20Poly1305::new_from_slice(&*key)
+            .unwrap()
+            .encrypt(
+                &chacha20poly1305::XNonce::try_from(&nonce[..]).unwrap(),
+                Payload {
+                    msg: br#"{"id":"secret"}"#,
+                    aad: &out,
+                },
+            )
+            .unwrap();
+        out.extend_from_slice(&ct);
+        std::fs::write(&file, out).unwrap();
+
+        let v = Vault::open(&file, "passphrase-1").unwrap();
+        assert_eq!(v.get("id").unwrap().expose(), "secret");
+        v.save(&file).unwrap();
+        assert!(std::fs::read(&file).unwrap().starts_with(MAGIC));
+        assert!(Vault::open(&file, "passphrase-1").is_ok());
     }
 }

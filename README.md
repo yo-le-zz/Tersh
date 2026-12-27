@@ -2,6 +2,10 @@
 
 A terminal control center for your servers: manage SSH connections, watch live metrics, browse files over SFTP and open shells, from one keyboard-and-mouse driven TUI. Written in Rust.
 
+## New in 1.0.2
+
+Fleet runbooks, folder sync, tunnels and jump hosts, audit log, session recording, alert webhooks, encrypted backups, profiles and plugin author tools: see [the guide](docs/guide/11-advanced.md).
+
 ## Features
 
 - **Servers**: groups, favorites, workspaces, search, history, `~/.ssh/config` import, automatic reconnection.

@@ -2,7 +2,7 @@
 
 Tersh is a terminal control center for your servers. Everything is on screen: servers, live monitoring, files, a shell, administration tools and plugins.
 
-## The screens (F1 to F8)
+## The screens (F1 to F9)
 
   F1 Servers    your list of servers. Start here.
   F2 Dashboard  live monitoring of the servers you are connected to.

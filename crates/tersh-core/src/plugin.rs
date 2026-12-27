@@ -219,6 +219,31 @@ pub enum PluginRequest {
         panel: String,
         title: String,
         text: String,
+        /// Screen showing the panel (default: dashboard).
+        #[serde(default)]
+        screen: Option<String>,
+    },
+    /// An action offered in the menus of the given places, optionally with a key.
+    AddAction {
+        name: String,
+        title: String,
+        places: Vec<String>,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// Text in the status bar; null removes it.
+    SetStatus {
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Replaces a text of the interface; an empty text restores it.
+    UiOverride {
+        slot: String,
+        text: String,
+    },
+    SetKeybinding {
+        action: String,
+        key: String,
     },
     AddSftpAction {
         name: String,
@@ -386,7 +411,8 @@ impl PluginRequest {
             Hello { .. } => None,
             ListThemes | ShowText { .. } | AskUser { .. } | Goto { .. } => Some(Permission::Ui),
             GetTheme { .. } | PreviewTheme { .. } | SaveTheme { .. } => Some(Permission::Themes),
-            GetConfig | SetConfig { .. } => Some(Permission::Config),
+            GetConfig | SetConfig { .. } | SetKeybinding { .. } => Some(Permission::Config),
+            AddAction { .. } | SetStatus { .. } | UiOverride { .. } => Some(Permission::Ui),
             AddServer { .. } | UpdateServer { .. } | RemoveServer { .. } => {
                 Some(Permission::ServersWrite)
             }

@@ -74,6 +74,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -87,6 +89,10 @@ jobs:
           rm -f SHA256SUMS
           sha256sum * > SHA256SUMS
           ls -la
+      - name: Sign the artifacts (build provenance attestation)
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: artifacts/*
       - name: Create the GitHub release from RELEASE_NOTES.md
         env:
           GH_TOKEN: ${{ github.token }}

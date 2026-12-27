@@ -51,6 +51,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn list(&self) -> Vec<Installed> {
         let st = self.load_state();
         let mut found: Vec<(Manifest, PathBuf)> = Vec::new();

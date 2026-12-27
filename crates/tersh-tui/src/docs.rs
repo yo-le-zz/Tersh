@@ -18,6 +18,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         include_str!("../../../docs/guide/04-sftp.md"),
     ),
     (
+        "Fleet, sync, tunnels, audit and backups",
+        include_str!("../../../docs/guide/11-advanced.md"),
+    ),
+    (
         "Admin, Docker and services",
         include_str!("../../../docs/guide/05-admin-and-docker.md"),
     ),

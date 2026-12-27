@@ -40,4 +40,5 @@ assets = [
 ]
 
 [dev-dependencies]
+tersh-testutil = { path = "../tersh-testutil" }
 tempfile = "3"

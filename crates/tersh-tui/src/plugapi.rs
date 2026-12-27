@@ -1,7 +1,7 @@
 //! The extended plugin API: dialogs, themes, settings, servers, connections,
 //! SFTP read/write, per-plugin encrypted vault and HTTP.
 
-use crate::app::{App, DialogKind, Modal, PromptKind, Screen};
+use crate::app::{App, ConfirmAction, DialogKind, Modal, PromptKind, Screen};
 use tersh_core::config::Config;
 use tersh_core::model::{Auth, Server};
 use tersh_core::plugin::{HostMessage, PluginRequest};
@@ -9,6 +9,13 @@ use tersh_core::pluginvault::{master_from_vault, PluginVault};
 use tersh_core::theme::{slug, Colors, Theme};
 use tersh_ssh::sftp;
 use tokio::sync::oneshot;
+
+pub struct PendingWrite {
+    pub server_id: String,
+    pub path: String,
+    pub text: String,
+    pub reply: oneshot::Sender<HostMessage>,
+}
 
 fn ok(v: serde_json::Value) -> HostMessage {
     HostMessage::Ok { data: v }
@@ -252,7 +259,7 @@ impl App {
                     self.goto(s);
                     ok(true.into())
                 }
-                None => err("unknown screen (servers, dashboard, sftp, terminal, admin, plugins, themes, settings)"),
+                None => err("unknown screen (servers, dashboard, sftp, terminal, admin, plugins, themes, settings, views)"),
             },
             ActiveServer => match self.active_conn() {
                 Some(c) => ok(serde_json::json!({ "server_id": c.server.id, "server_name": c.server.name })),
@@ -276,14 +283,17 @@ impl App {
                 if text.len() > 4 * 1024 * 1024 {
                     return self.send_reply(reply, err("text is larger than 4 MB"));
                 }
-                let session = c.session.clone();
-                self.rt.spawn(async move {
-                    let m = match async { let f = session.open_sftp().await?; sftp::write_bytes(&f, &path, text.as_bytes()).await }.await {
-                        Ok(()) => ok(true.into()),
-                        Err(e) => err(e.to_string()),
-                    };
-                    let _ = reply.send(m);
-                });
+                if busy || self.screen == Screen::Terminal {
+                    // Keys typed in the shell must never confirm a write.
+                    return self.send_reply(reply, err("the user is busy, try again later"));
+                }
+                let question = crate::contrib::clean(&format!(
+                    "Plugin '{pid}' wants to write {} bytes to {path} on '{}'. Press y to allow.",
+                    text.len(), c.server.name
+                ), 600);
+                self.pending_write = Some(PendingWrite { server_id, path, text, reply });
+                self.modal = Modal::Confirm { text: question, action: ConfirmAction::PluginWrite };
+                self.dirty = true;
                 return;
             }
             VaultGet { key } => match self.plugin_vault(&pid) {
@@ -323,10 +333,15 @@ impl App {
         let _ = reply.send(msg);
     }
 
-    /// Answers a plugin waiting on a dialog once that dialog is gone.
+    /// Answers a plugin waiting on a dialog once that dialog is gone, then
+    /// opens the next waiting window.
     pub fn flush_dialog_reply(&mut self) {
         if !matches!(self.modal, Modal::None) {
             return;
+        }
+        // The window closed without a confirmation: the write is refused.
+        if let Some(w) = self.pending_write.take() {
+            let _ = w.reply.send(err("refused by the user"));
         }
         if let Some((reply, kind)) = self.pending_dialog.take() {
             let msg = match kind {
@@ -335,6 +350,37 @@ impl App {
             };
             let _ = reply.send(msg);
         }
+        if let Some((title, text, reply)) = self.text_queue.pop_front() {
+            self.modal = Modal::Text {
+                title,
+                lines: crate::docs::wrap(&text, 100),
+                scroll: 0,
+            };
+            self.pending_dialog = Some((reply, DialogKind::Text));
+        }
+    }
+
+    pub fn run_plugin_write(&mut self) {
+        let Some(w) = self.pending_write.take() else {
+            return;
+        };
+        let Some(c) = self.conns.get(&w.server_id) else {
+            let _ = w.reply.send(err("server is not connected"));
+            return;
+        };
+        let session = c.session.clone();
+        self.audit("plugin-write", &c.server.name, &w.path);
+        self.rt.spawn(async move {
+            let done = async {
+                let f = session.open_sftp().await?;
+                sftp::write_bytes(&f, &w.path, w.text.as_bytes()).await
+            };
+            let msg = match done.await {
+                Ok(()) => ok(true.into()),
+                Err(e) => err(e.to_string()),
+            };
+            let _ = w.reply.send(msg);
+        });
     }
 }
 

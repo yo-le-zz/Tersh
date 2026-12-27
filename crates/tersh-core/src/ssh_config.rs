@@ -10,6 +10,7 @@ struct Block {
     user: Option<String>,
     port: Option<u16>,
     identity: Option<String>,
+    jump: Option<String>,
 }
 
 pub fn parse(text: &str, default_user: &str) -> Vec<Server> {
@@ -56,6 +57,15 @@ pub fn parse(text: &str, default_user: &str) -> Vec<Server> {
                     b.port = val.parse().ok()
                 }
             }
+            "proxyjump" => {
+                if let Some(b) = cur.as_mut() {
+                    // Only aliases of the same file can be followed.
+                    let last = val.split(',').next_back().unwrap_or("").trim();
+                    if last != "none" && !last.contains(['@', ':']) && !last.is_empty() {
+                        b.jump.get_or_insert(last.to_string());
+                    }
+                }
+            }
             "identityfile" => {
                 if let Some(b) = cur.as_mut() {
                     b.identity.get_or_insert(val.to_string());
@@ -88,6 +98,7 @@ pub fn parse(text: &str, default_user: &str) -> Vec<Server> {
                 s.port = p;
             }
             s.group = Some("ssh_config".into());
+            s.jump = b.jump;
             s
         })
         .filter(|s| s.validate().is_ok())

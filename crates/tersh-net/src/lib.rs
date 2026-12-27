@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 use tersh_core::config::RepoSource;
+use tersh_core::netguard;
 use tersh_core::plugin::Manifest;
 use tersh_core::repo::{self, Catalog, Entry, Kind, Trust};
 use tersh_core::theme::Theme;
@@ -28,24 +29,40 @@ const CATALOG_MAX: u64 = 2 * 1024 * 1024;
 const ARTIFACT_MAX: u64 = 64 * 1024 * 1024;
 
 pub fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
-    if !repo::url_allowed(url) {
-        return Err(Error::Invalid(format!("refusing non-HTTPS url {url}")));
-    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(3)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         .user_agent(concat!("tersh/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| Error::Net(e.to_string()))?;
-    resp.into_body()
-        .into_with_config()
-        .limit(max)
-        .read_to_vec()
-        .map_err(|e| Error::Net(e.to_string()))
+    let mut url = url.to_string();
+    // Redirects are followed here so that every hop is checked.
+    for _ in 0..=3 {
+        if !repo::url_allowed(&url) {
+            return Err(Error::Invalid(format!("refusing non-HTTPS url {url}")));
+        }
+        let resp = agent
+            .get(&url)
+            .call()
+            .map_err(|e| Error::Net(e.to_string()))?;
+        if resp.status().is_redirection() {
+            url = resp
+                .headers()
+                .get("location")
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| netguard::redirect_target(&url, l))
+                .ok_or_else(|| Error::Net("redirect without a usable location".into()))?;
+            continue;
+        }
+        return resp
+            .into_body()
+            .into_with_config()
+            .limit(max)
+            .read_to_vec()
+            .map_err(|e| Error::Net(e.to_string()));
+    }
+    Err(Error::Net("too many redirects".into()))
 }
 
 pub fn fetch_catalog(src: &RepoSource) -> Result<Catalog> {
@@ -105,6 +122,7 @@ pub fn browse(
 pub fn download_verified(entry: &Entry) -> Result<Vec<u8>> {
     let data = fetch(&entry.url, ARTIFACT_MAX)?;
     repo::verify(entry, &data)?;
+    repo::verify_signature(entry)?;
     Ok(data)
 }
 
@@ -166,7 +184,28 @@ pub fn install_theme(entry: &Entry, themes_dir: &Path, tersh_version: &str) -> R
     Ok(())
 }
 
+/// Installs a plugin and remembers its publisher key (kept after uninstall
+/// only until the next successful install of the same id).
 pub fn install_plugin(entry: &Entry, store: &Store) -> Result<Manifest> {
+    let pins = store.dir().join("publishers.toml");
+    let mut known: std::collections::BTreeMap<String, String> = std::fs::read_to_string(&pins)
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_default();
+    let pinned = store.get(&entry.id).and_then(|_| known.get(&entry.id));
+    repo::check_publisher(pinned.map(String::as_str), entry)?;
+    let manifest = install_unpinned(entry, store)?;
+    if entry.publisher.is_empty() {
+        known.remove(&entry.id);
+    } else {
+        known.insert(entry.id.clone(), entry.publisher.clone());
+    }
+    let text = toml::to_string(&known).map_err(|e| Error::Invalid(e.to_string()))?;
+    std::fs::write(&pins, text).map_err(|e| Error::Invalid(e.to_string()))?;
+    Ok(manifest)
+}
+
+fn install_unpinned(entry: &Entry, store: &Store) -> Result<Manifest> {
     if entry.kind != Kind::Plugin {
         return Err(Error::Invalid("not a plugin".into()));
     }
@@ -229,25 +268,25 @@ pub fn import_theme(src: &Path, themes_dir: &Path, tersh_version: &str) -> Resul
 
 /// HTTPS anywhere; plain HTTP only towards this machine or private network addresses.
 pub fn http_url_ok(url: &str) -> bool {
-    if url.starts_with("https://") {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("http://") else {
+    let Some(u) = netguard::parse(url) else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(h) = host.strip_prefix('[') {
-        h.split(']').next().unwrap_or("")
-    } else {
-        host.rsplit_once(':')
-            .map(|(h, _)| h)
-            .filter(|h| !h.contains(':'))
-            .unwrap_or(host)
-    };
-    host == "localhost"
-        || host
+    if netguard::is_forbidden_host(&u.host) {
+        return false;
+    }
+    u.https
+        || u.host == "localhost"
+        || u.host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| tersh_core::discovery::is_private(&ip))
+}
+
+/// A harmless-looking name may point at a forbidden address.
+fn resolves_to_forbidden(host: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, 443)
+        .to_socket_addrs()
+        .is_ok_and(|mut a| a.any(|a| netguard::is_forbidden_ip(&a.ip())))
 }
 
 pub struct HttpReply {
@@ -268,12 +307,17 @@ pub fn http_request(
             "only https is allowed (plain http only for localhost and private addresses)".into(),
         ));
     }
+    if netguard::parse(url).is_some_and(|u| resolves_to_forbidden(&u.host)) {
+        return Err(Error::Invalid("this address is not allowed".into()));
+    }
     if body.is_some_and(|b| b.len() > 1024 * 1024) {
         return Err(Error::Invalid("request body is larger than 1 MB".into()));
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs.clamp(1, 300))))
-        .max_redirects(3)
+        // A redirect is returned to the plugin, never followed for it.
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         .http_status_as_error(false)
         .user_agent(concat!("tersh/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -351,6 +395,35 @@ mod tests {
         let mut t = Theme::builtin().remove(0);
         t.name = name.into();
         t.to_toml().unwrap()
+    }
+
+    #[test]
+    fn disguised_and_metadata_addresses_are_refused() {
+        for u in [
+            "http://127.0.0.1:80@evil.example/",
+            "http://127.0.0.1.evil.example/",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+        ] {
+            assert!(!http_url_ok(u), "{u}");
+        }
+        assert!(http_url_ok("http://192.168.1.2:11434/api"));
+    }
+
+    #[test]
+    fn a_redirect_to_plain_http_elsewhere_is_refused() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut b = [0u8; 2048];
+                let _ = c.read(&mut b);
+                let _ = c.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let e = fetch(&base, 100).unwrap_err().to_string();
+        assert!(e.contains("refusing"), "{e}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Plugins (runtime, permissions UI, host API) and the online catalog.
 
-use crate::app::{App, ConfirmAction, Ev, Modal, PromptKind, VERSION};
+use crate::app::{App, ConfirmAction, Ev, Modal, PromptKind, Screen, VERSION};
+use crate::contrib::{clean, MAX_PANELS};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tersh_core::admin::is_dangerous;
 use tersh_core::plugin::{HostMessage, Permission, PluginRequest};
@@ -105,6 +106,7 @@ impl App {
     }
 
     pub fn enable_plugin(&mut self, id: &str, perms: Vec<Permission>) {
+        self.audit("plugin-enable", "", &format!("{id} {perms:?}"));
         match self.plugins.enable(id, &perms) {
             Ok(()) => {
                 if let Some(old) = self.plugin_handles.remove(id) {
@@ -133,6 +135,7 @@ impl App {
     }
 
     pub fn disable_plugin(&mut self, id: &str) {
+        self.audit("plugin-disable", "", id);
         if let Some(h) = self.plugin_handles.remove(id) {
             h.stop();
         }
@@ -163,6 +166,9 @@ impl App {
         u.commands.retain(|c| c.0 != id);
         u.views.retain(|k, _| k.0 != id);
         u.panels.retain(|k, _| k.0 != id);
+        u.actions.retain(|a| a.plugin != id);
+        u.status.remove(id);
+        u.overrides.retain(|_, v| v.0 != id);
         u.sftp_actions.retain(|c| c.0 != id);
         u.admin_tools.retain(|c| c.0 != id);
         u.exposed.retain(|c| c.0 != id);
@@ -176,8 +182,31 @@ impl App {
         } = call;
         let msg = match req {
             PluginRequest::AddCommand { name, title } => { self.plugin_ui.commands.retain(|c| !(c.0 == pid && c.1 == name)); self.plugin_ui.commands.push((pid, name, title)); ok(true.into()) }
-            PluginRequest::AddView { view, title, text, series } => { self.plugin_ui.views.insert((pid, view), (title, text, series)); ok(true.into()) }
-            PluginRequest::AddPanel { panel, title, text } => { self.plugin_ui.panels.insert((pid, panel), (title, text)); ok(true.into()) }
+            PluginRequest::AddView { view, title, text, mut series } => {
+                let key = (pid, view);
+                let count = self.plugin_ui.views.keys().filter(|k| k.0 == key.0).count();
+                if count >= MAX_PANELS && !self.plugin_ui.views.contains_key(&key) { err("too many views") }
+                else {
+                    series.truncate(1000);
+                    self.plugin_ui.views.insert(key, (clean(&title, 40), clean(&text, 20_000), series));
+                    ok(true.into())
+                }
+            }
+            PluginRequest::AddPanel { panel, title, text, screen } => {
+                let screen = screen.unwrap_or_else(|| "dashboard".into());
+                let key = (pid, panel);
+                let count = self.plugin_ui.panels.keys().filter(|k| k.0 == key.0).count();
+                if Screen::from_slug(&screen).is_none() { err("unknown screen") }
+                else if count >= MAX_PANELS && !self.plugin_ui.panels.contains_key(&key) { err("too many panels") }
+                else {
+                    self.plugin_ui.panels.insert(key, (clean(&title, 40), clean(&text, 2000), screen));
+                    ok(true.into())
+                }
+            }
+            PluginRequest::AddAction { name, title, places, key } => self.add_action(&pid, name, title, places, key),
+            PluginRequest::SetStatus { text } => self.set_status(&pid, text),
+            PluginRequest::UiOverride { slot, text } => self.ui_override(&pid, slot, text),
+            PluginRequest::SetKeybinding { action, key } => self.set_keybinding(action, key),
             PluginRequest::AddSftpAction { name, title } => { self.plugin_ui.sftp_actions.retain(|c| !(c.0 == pid && c.1 == name)); self.plugin_ui.sftp_actions.push((pid, name, title)); ok(true.into()) }
             PluginRequest::AddAdminTool { name, title, command } => { self.plugin_ui.admin_tools.retain(|c| !(c.0 == pid && c.1 == name)); self.plugin_ui.admin_tools.push((pid, name, title, command)); ok(true.into()) }
             PluginRequest::SetTheme { name } => {
@@ -195,9 +224,11 @@ impl App {
             },
             PluginRequest::Notify { text } => { self.notify(format!("[{pid}] {text}"), false); ok(true.into()) }
             PluginRequest::Exec { server_id, command } => {
-                if is_dangerous(&command) { err("refused: destructive or privileged commands need the user, run them from the Admin shell") }
+                if command.len() > 8192 { err("command is longer than 8192 bytes") }
+                else if is_dangerous(&command) { err("refused: destructive or privileged commands need the user, run them from the Admin shell") }
                 else if let Some(c) = self.conns.get(&server_id) {
                     let session = c.session.clone();
+                    self.audit("plugin-exec", &c.server.name, &format!("{pid}: {command}"));
                     self.rt.spawn(async move {
                         let m = match session.exec(&command, 30).await {
                             Ok(o) => ok(serde_json::json!({ "stdout": o.stdout, "stderr": o.stderr, "code": o.code })),
@@ -226,14 +257,15 @@ impl App {
                 "current": self.config.theme,
             })),
             PluginRequest::ShowText { title, text } => {
-                if matches!(self.modal, Modal::None) && self.pending_dialog.is_none() {
-                    self.modal = Modal::Text { title: format!("[{pid}] {title}"), lines: crate::docs::wrap(&text, 100), scroll: 0 };
-                    // The plugin is answered when the user closes the window.
-                    self.pending_dialog = Some((reply, crate::app::DialogKind::Text));
+                let title = clean(&format!("[{pid}] {title}"), 100);
+                if self.text_queue.len() >= 5 {
+                    err("too many windows are waiting")
+                } else {
+                    // The plugin is answered when the user closes its window.
+                    self.text_queue.push_back((title, clean(&text, 100_000), reply));
+                    self.flush_dialog_reply();
                     self.dirty = true;
                     return;
-                } else {
-                    err("another dialog is open")
                 }
             }
             PluginRequest::Expose { name } => { self.plugin_ui.exposed.push((pid, name)); ok(true.into()) }
@@ -278,17 +310,7 @@ impl App {
             return;
         };
         if k.code == KeyCode::Char('u') {
-            let usage = if p.manifest.usage.is_empty() {
-                "This plugin has no usage text: see its description and the documentation (Ctrl+P, 'docs').".to_string()
-            } else {
-                p.manifest.usage.clone()
-            };
-            let text = format!("{}\n\n{}", p.manifest.description, usage);
-            self.modal = Modal::Text {
-                title: format!("How to use: {}", p.manifest.name),
-                lines: crate::docs::wrap(&text, 96),
-                scroll: 0,
-            };
+            self.show_usage(&p.manifest.id);
             return;
         }
         match k.code {

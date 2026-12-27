@@ -196,6 +196,34 @@ async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
+const RATE_PER_SEC: f64 = 100.0;
+const BURST: f64 = 200.0;
+
+/// Token bucket limiting the requests of one plugin.
+struct Budget {
+    tokens: f64,
+    at: std::time::Instant,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            tokens: BURST,
+            at: std::time::Instant::now(),
+        }
+    }
+
+    /// Takes one token; returns how long to wait when none is left.
+    fn take(&mut self) -> Option<std::time::Duration> {
+        let now = std::time::Instant::now();
+        let gained = now.duration_since(self.at).as_secs_f64() * RATE_PER_SEC;
+        self.tokens = (self.tokens + gained).min(BURST);
+        self.at = now;
+        self.tokens -= 1.0;
+        (self.tokens < 0.0).then(|| std::time::Duration::from_secs_f64(-self.tokens / RATE_PER_SEC))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn read_loop(
     id: String,
@@ -212,6 +240,7 @@ async fn read_loop(
     let mut ready = Some(ready);
     let mut invalid = 0u32;
     let mut greeted = false;
+    let mut budget = Budget::new();
     loop {
         match read_line_limited(&mut rd, &mut buf).await {
             Ok(true) => {}
@@ -220,6 +249,10 @@ async fn read_loop(
         let text = String::from_utf8_lossy(&buf).into_owned();
         if text.trim().is_empty() {
             continue;
+        }
+        // A plugin that floods is slowed down: its pipe fills and it waits.
+        if let Some(wait) = budget.take() {
+            tokio::time::sleep(wait).await;
         }
         let msg: PluginMsg = match serde_json::from_str(&text) {
             Ok(m) => m,

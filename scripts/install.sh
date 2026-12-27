@@ -76,6 +76,19 @@ WANT="$(awk -v f="$NAME.tar.gz" '$2 == f || $2 == "*" f {print $1; exit}' "$TMP/
 [ -n "$WANT" ] || die "$NAME.tar.gz is not listed in SHA256SUMS"
 [ "$SUM" = "$WANT" ] || die "checksum mismatch: the download is corrupted or has been tampered with"
 say "Checksum verified."
+# The checksum file comes from the same place as the download; the signed
+# provenance does not. It is checked when the GitHub CLI is available.
+if [ -z "${TERSH_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  if gh attestation verify "$TMP/$NAME.tar.gz" --repo "$REPO" >/dev/null 2>&1; then
+    say "Signature verified."
+  elif [ "${TERSH_SKIP_ATTESTATION:-0}" = 1 ]; then
+    say "Warning: signature not verified (skipped on request)."
+  else
+    die "the signed provenance cannot be verified (set TERSH_SKIP_ATTESTATION=1 for releases older than 1.0.2)"
+  fi
+else
+  say "Note: install the GitHub CLI and sign in to also verify the release signature."
+fi
 
 tar -xzf "$TMP/$NAME.tar.gz" -C "$TMP"
 BIN="$TMP/$NAME/tersh"

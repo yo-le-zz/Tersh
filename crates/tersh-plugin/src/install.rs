@@ -7,6 +7,7 @@ use std::path::Path;
 use tersh_core::plugin::Manifest;
 
 const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+const MAX_ENTRIES: usize = 5000;
 
 /// Finds the entry point inside `dir`; on Windows `.exe` is tried when the bare name is missing.
 pub fn resolve_entry(dir: &Path, entry: &str) -> Option<std::path::PathBuf> {
@@ -25,14 +26,29 @@ pub fn resolve_entry(dir: &Path, entry: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+#[cfg(unix)]
+fn set_mode(path: &Path, executable: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(io)
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _executable: bool) -> Result<()> {
+    Ok(())
+}
+
 /// Extracts regular files and directories only (no links, no devices) and
 /// refuses any path that would leave `dest`.
 fn extract(bytes: &[u8], dest: &Path) -> Result<()> {
     let limited = GzDecoder::new(bytes).take(MAX_UNPACKED + 1);
     let mut ar = tar::Archive::new(limited);
-    ar.set_preserve_permissions(true);
+    ar.set_preserve_permissions(false);
     let mut total = 0u64;
-    for entry in ar.entries().map_err(io)? {
+    for (count, entry) in ar.entries().map_err(io)?.enumerate() {
+        if count >= MAX_ENTRIES {
+            return Err(Error::Invalid("archive has too many files".into()));
+        }
         let mut entry = entry.map_err(io)?;
         let kind = entry.header().entry_type();
         if !(kind.is_file() || kind.is_dir()) {
@@ -55,9 +71,12 @@ fn extract(bytes: &[u8], dest: &Path) -> Result<()> {
                 path.display()
             )));
         }
+        let executable = entry.header().mode().is_ok_and(|m| m & 0o111 != 0);
         if !entry.unpack_in(dest).map_err(io)? {
             return Err(Error::Invalid("unsafe path in archive".into()));
         }
+        // Never keep setuid, setgid or world-writable bits chosen by the archive.
+        set_mode(&dest.join(&path), kind.is_dir() || executable)?;
     }
     Ok(())
 }
@@ -75,6 +94,12 @@ pub fn install_archive(store: &Store, bytes: &[u8]) -> Result<Manifest> {
             .map_err(|_| Error::Invalid("plugin.toml missing at the archive root".into()))?;
         let m = Manifest::from_toml(&text)?;
         m.check_api()?;
+        if m.usage.trim().is_empty() {
+            return Err(Error::Invalid(
+                "plugin.toml has no 'usage': a plugin must explain how to use it (keys, commands)"
+                    .into(),
+            ));
+        }
         if m.entry != "@self" && resolve_entry(&tmp, &m.entry).is_none() {
             return Err(Error::Invalid(format!(
                 "entry point '{}' is not in the archive",
@@ -137,7 +162,25 @@ mod tests {
         b.into_inner().unwrap().finish().unwrap()
     }
 
-    const MANIFEST: &[u8] = b"id='demo'\nname='Demo'\nversion='1.0.0'\napi='>=1.0.0,<2.0.0'\nentry='run.sh'\npermissions=['ui']\n";
+    const MANIFEST: &[u8] = b"id='demo'\nname='Demo'\nversion='1.0.0'\napi='>=1.0.0,<2.0.0'\nentry='run.sh'\npermissions=['ui']\nusage='Ctrl+P, then Demo.'\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_permission_bits_are_not_trusted() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path()).unwrap();
+        install_archive(
+            &s,
+            &archive(&[("plugin.toml", MANIFEST, 0o666), ("run.sh", b"x", 0o6777)]),
+        )
+        .unwrap();
+        let mode = |f: &str| {
+            let p = d.path().join("demo").join(f);
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+        };
+        assert_eq!((mode("run.sh"), mode("plugin.toml")), (0o755, 0o644));
+    }
 
     #[test]
     fn install_update_and_preview() {
@@ -184,6 +227,17 @@ mod tests {
             "no entry"
         );
         assert!(install_archive(&s, b"not a tarball").is_err());
+        let silent = std::str::from_utf8(MANIFEST)
+            .unwrap()
+            .replace("usage='Ctrl+P, then Demo.'", "usage='  '");
+        assert!(install_archive(
+            &s,
+            &archive(&[
+                ("plugin.toml", silent.as_bytes(), 0o644),
+                ("run.sh", b"x", 0o755)
+            ])
+        )
+        .is_err());
         let incompat = String::from_utf8_lossy(MANIFEST).replace(">=1.0.0,<2.0.0", ">=9.0.0");
         assert!(install_archive(
             &s,

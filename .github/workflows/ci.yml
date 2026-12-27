@@ -45,3 +45,9 @@ jobs:
           echo "TERSH_TEST_SSH_PASS=pw-test-12345" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p tersh
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2

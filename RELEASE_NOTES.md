@@ -1,17 +1,24 @@
-# 🚀 Tersh v1.0.1
+# 🚀 Tersh v1.0.2
 
-A big step forward: more plugins, AI, a live theme maker, a much stronger agent and one-command installs. 🎉
+Fleet operations, sync, tunnels, and a serious security pass. 🔒
 
 ## ✨ What's new
-- 🔌 **29 built-in plugins** (12 new) with step-by-step usage text: press `u` in the Plugins screen
-- 🤖 **AI chat**: OpenAI-compatible, Ollama, LM Studio, OpenRouter, Anthropic. Ask it about the active server. It only suggests, never executes
-- 🎨 **Theme maker** with live preview of the whole interface + contrast checker, and the **Theme forge** plugin (palette from one color)
-- 🧩 **Much richer plugin API**: dialogs, HTTP, servers, themes, settings, SFTP read/write, and an **encrypted vault per plugin** (key derived per plugin)
-- 📡 **Tersh agent v2**: per-core, per-process, disks, network, GPU, containers; `.deb` and `.rpm` packages that install the systemd service by themselves
-- 🔎 **Automatic discovery** of your machines running the agent, then one-step pairing with SSH (with fingerprint check)
-- ⚡ **One command to install**: Tersh (Linux, macOS, Windows) and the agent, with SHA-256 verification
-- 📚 **Built-in documentation**: `Ctrl+P` then `docs`
-- 🚀 **Performance**: redraw only on change, plugins start on demand, lighter probes, full LTO
+- 📁 **Folder transfers** and **folder sync** with preview, mirror mode and SHA-256 checks
+- 🛰️ **Runbooks** on many servers, **scheduled tasks**, CSV/JSON export
+- 🚇 **Tunnels** (local and SOCKS5) and **jump hosts**
+- 🧾 **Audit log**, 🎬 **session recording and replay** (F12)
+- 🔔 **Alerts** with delays, silence and webhooks
+- 💾 **Encrypted backups** and **profiles**
+- 🧩 **Plugin API 1.1**, author tools and signed catalog entries
+
+Every new tool is in the command palette (`Ctrl+P`). Guide: `Ctrl+P` then `docs`.
+
+## 🔒 Security
+Escape sequence filtering, checked redirects, safer plugin archives, confirmed plugin writes, updated dependencies, attested builds.
+
+## ⚠️ Upgrade notes
+- Your vault is upgraded to a new format at its next save; v1.0.1 cannot read it afterwards. Back up `vault.bin` first if you may downgrade.
+- Third-party plugins without a `usage` text can no longer be installed.
 
 ## 📦 Install
 | System | Command |

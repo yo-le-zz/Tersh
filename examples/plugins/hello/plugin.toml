@@ -6,3 +6,7 @@ description = "Minimal example: adds a palette command and notifies."
 api = ">=1.0.0,<2.0.0"
 entry = "run.sh"
 permissions = ["ui"]
+usage = '''
+Press Ctrl+G on the Servers or Dashboard screen, or F10 there and pick "Say hi".
+It is also in the command palette (Ctrl+P). The key can be changed in Settings.
+'''

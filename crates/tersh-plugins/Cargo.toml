@@ -10,5 +10,6 @@ description = "Built-in Tersh plugins and the plugin SDK"
 serde_json.workspace = true
 
 [dev-dependencies]
+tersh-testutil = { path = "../tersh-testutil" }
 tersh-core.workspace = true
 tempfile = "3"

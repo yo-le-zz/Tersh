@@ -1,18 +1,65 @@
 //! SFTP explorer: navigation, transfers, copy/move, permissions, search,
 //! folder comparison and editing remote files with the local editor.
 
-use crate::app::{App, ConfirmAction, Ev, Modal, PromptKind, SftpState};
+use crate::app::{App, ConfirmAction, Ev, Modal, PromptKind, Screen, SftpState};
 use crate::util;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tersh_core::admin::shell_quote;
 use tersh_core::dircmp::{self, Item};
 use tersh_ssh::sftp;
+use tersh_ssh::transfer::{self, ProgressFn, TreeOptions, TreeProgress, TreeReport};
 use tersh_ssh::SshError;
 
 const EDIT_MAX: u64 = 5 * 1024 * 1024;
+
+/// True when two destinations are the same place or one contains the other.
+fn overlaps(a: &str, b: &str) -> bool {
+    let inside = |x: &str, y: &str| {
+        x.strip_prefix(y)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || y.ends_with('/'))
+    };
+    inside(a, b) || inside(b, a)
+}
+
+/// Names come from the server: never let control characters reach the screen.
+fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn tree_note(p: &TreeProgress) -> String {
+    let current = p.current.rsplit(['/', '\\']).next().unwrap_or("");
+    format!(
+        "{}/{} files · {}",
+        p.files_done,
+        p.files_total,
+        printable(current)
+    )
+}
+
+fn tree_summary(r: &TreeReport) -> String {
+    let mut s = format!(
+        "{}: {} files, {}",
+        if r.cancelled { "cancelled" } else { "done" },
+        r.files,
+        util::human_bytes(r.bytes as f64)
+    );
+    for (n, what) in [
+        (r.skipped, "skipped"),
+        (r.symlinks_skipped, "links ignored"),
+        (r.error_count, "errors"),
+    ] {
+        if n > 0 {
+            s.push_str(&format!(", {n} {what}"));
+        }
+    }
+    s
+}
 
 /// Resolves a user-typed remote path against the current directory.
 pub fn resolve_remote(cwd: &str, input: &str) -> String {
@@ -130,14 +177,75 @@ impl App {
         Some((id, s))
     }
 
-    pub fn sftp_transfer(&mut self, id: &str, upload: bool, local: PathBuf, remote: String) {
+    /// Registers a transfer and returns its cancel flag. Refused while another
+    /// transfer writes to the same destination: both would share one partial file.
+    fn start_transfer(&mut self, label: &str, target: String) -> Option<Arc<AtomicBool>> {
+        if self
+            .tree_cancels
+            .values()
+            .any(|(_, other)| overlaps(other, &target))
+        {
+            self.notify(
+                format!("{label}: a transfer to this place is running"),
+                true,
+            );
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.tree_cancels
+            .insert(label.to_string(), (cancel.clone(), target));
+        self.transfers.insert(label.to_string(), (0, 0));
+        Some(cancel)
+    }
+
+    /// Label shown in the status bar and key identifying the destination.
+    fn transfer_names(
+        &self,
+        id: &str,
+        upload: bool,
+        local: &Path,
+        remote: &str,
+    ) -> (String, String) {
+        let server = self.conns.get(id).map_or("?", |c| c.server.name.as_str());
+        let verb = if upload { "upload" } else { "download" };
+        let target = if upload {
+            format!("{id}:{remote}")
+        } else {
+            local.to_string_lossy().replace('\\', "/")
+        };
+        (format!("{verb} {server}:{remote}"), target)
+    }
+
+    /// Returns false when the transfer could not be started.
+    pub fn sftp_transfer(
+        &mut self,
+        id: &str,
+        upload: bool,
+        local: PathBuf,
+        remote: String,
+    ) -> bool {
         let Some(s) = self.conns.get(id).and_then(|c| c.sftp.as_ref()) else {
-            return;
+            return false;
         };
         let (sess, tx) = (s.session.clone(), self.tx());
-        let label = format!("{} {}", if upload { "upload" } else { "download" }, remote);
-        self.transfers.insert(label.clone(), (0, 0));
+        let (label, target) = self.transfer_names(id, upload, &local, &remote);
+        let Some(cancel) = self.start_transfer(&label, target) else {
+            return false;
+        };
+        self.audit("transfer", "", &label);
+        // Small files (edits in particular) never wait behind large transfers.
+        let small = upload && std::fs::metadata(&local).is_ok_and(|m| m.len() <= EDIT_MAX);
+        let slots = self.transfer_slots.clone();
         self.rt.spawn(async move {
+            let _slot = if small {
+                None
+            } else {
+                slots.acquire_owned().await.ok()
+            };
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(Ev::TransferDone(label, Err("cancelled".into())));
+                return;
+            }
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let (ptx, plabel) = (tx.clone(), label.clone());
             let progress = move |d: u64, t: u64| {
@@ -149,14 +257,117 @@ impl App {
                 }
             };
             let res = if upload {
-                sftp::upload(&sess, &local, &remote, progress).await
+                sftp::upload_c(&sess, &local, &remote, &cancel, progress).await
             } else {
-                sftp::download(&sess, &remote, &local, progress).await
+                sftp::download_c(&sess, &remote, &local, &cancel, progress).await
             };
             let _ = tx.send(Ev::TransferDone(label, res.map_err(|e| e.to_string())));
         });
+        true
     }
 
+    /// Sends or fetches a whole folder. Files already there with the same size are skipped.
+    pub fn sftp_tree_transfer(&mut self, id: &str, upload: bool, local: PathBuf, remote: String) {
+        let Some(s) = self.conns.get(id).and_then(|c| c.sftp.as_ref()) else {
+            return;
+        };
+        let (sess, tx) = (s.session.clone(), self.tx());
+        let (label, target) = self.transfer_names(id, upload, &local, &remote);
+        let Some(cancel) = self.start_transfer(&label, target) else {
+            return;
+        };
+        self.transfer_notes
+            .insert(label.clone(), "queued or scanning...".into());
+        self.audit("transfer", "", &label);
+        let slots = self.transfer_slots.clone();
+        let excludes = self.config.sync_excludes.clone();
+        self.rt.spawn(async move {
+            let _slot = slots.acquire_owned().await.ok();
+            let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+            let (ptx, plabel) = (tx.clone(), label.clone());
+            let progress: ProgressFn = Arc::new(move |p: &TreeProgress| {
+                let Ok(mut l) = last.lock() else { return };
+                if l.elapsed() < Duration::from_millis(100) && p.files_done < p.files_total {
+                    return;
+                }
+                *l = Instant::now();
+                let done = p.bytes_done.min(p.bytes_total);
+                let _ = ptx.send(Ev::Progress(plabel.clone(), done, p.bytes_total));
+                let _ = ptx.send(Ev::TreeNote(plabel.clone(), tree_note(p)));
+            });
+            let opts = TreeOptions {
+                excludes,
+                ..Default::default()
+            };
+            let res = if upload {
+                transfer::upload_tree(sess, &local, &remote, &opts, progress, cancel).await
+            } else {
+                transfer::download_tree(sess, &remote, &local, &opts, progress, cancel).await
+            };
+            let _ = tx.send(match res {
+                Ok(report) => Ev::TreeDone(label, report),
+                Err(e) => Ev::TransferDone(label, Err(e.to_string())),
+            });
+        });
+    }
+
+    pub fn transfer_finished(&mut self, label: &str) {
+        self.transfers.remove(label);
+        self.tree_cancels.remove(label);
+        self.transfer_notes.remove(label);
+    }
+
+    pub fn on_tree_done(&mut self, label: String, report: TreeReport) {
+        self.transfer_finished(&label);
+        let failed = report.error_count > 0;
+        let summary = tree_summary(&report);
+        if failed {
+            let mut lines = vec![summary.clone(), String::new()];
+            lines.extend(report.errors.iter().map(|e| printable(e)));
+            let hidden = report
+                .error_count
+                .saturating_sub(report.errors.len() as u64);
+            if hidden > 0 {
+                lines.push(format!("... and {hidden} more errors"));
+            }
+            self.last_report = Some((label.clone(), lines));
+        }
+        self.notify(format!("{label}: {summary}"), failed);
+        // Never steal the keyboard from a dialog or another screen.
+        if failed && self.screen == Screen::Sftp && matches!(self.modal, Modal::None) {
+            self.show_last_report();
+        }
+        if let Some(id) = self.active.clone() {
+            self.sftp_refresh(&id);
+        }
+    }
+
+    fn show_last_report(&mut self) {
+        match &self.last_report {
+            Some((title, lines)) => {
+                self.modal = Modal::Text {
+                    title: title.clone(),
+                    lines: lines.clone(),
+                    scroll: 0,
+                }
+            }
+            None => self.notify("no transfer errors to show", false),
+        }
+    }
+
+    /// Stops every running transfer. Partial files are kept so they can resume.
+    pub fn cancel_transfers(&mut self) {
+        if self.tree_cancels.is_empty() {
+            self.notify("no transfer is running", false);
+            return;
+        }
+        for (cancel, _) in self.tree_cancels.values() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.notify("cancelling transfers...", false);
+    }
+
+    /// Uploads a local file or folder into the current remote directory.
     pub fn upload_local(&mut self, local: PathBuf) {
         let Some((id, s)) = self.sftp_state() else {
             self.notify("open SFTP on a connected server first", true);
@@ -172,7 +383,11 @@ impl App {
                 let remote = util::join_remote(&cwd, name);
                 self.sftp_transfer(&id, true, local, remote);
             }
-            _ => self.notify("not a readable file", true),
+            Some(name) if local.is_dir() => {
+                let remote = util::join_remote(&cwd, name);
+                self.sftp_tree_transfer(&id, true, local, remote);
+            }
+            _ => self.notify("not a readable file or folder", true),
         }
     }
 
@@ -182,6 +397,7 @@ impl App {
         };
         let (sess, tx) = (s.session.clone(), self.tx());
         let label = format!("delete {path}");
+        self.audit("delete", &self.server_name(id), &path);
         self.rt.spawn(async move {
             let r = if is_dir {
                 sftp::remove_dir(&sess, &path).await
@@ -199,6 +415,12 @@ impl App {
         let Some(id) = self.active.clone() else {
             return;
         };
+        // These work even while the connection has no open SFTP view.
+        match k.code {
+            KeyCode::Char('X') => return self.cancel_transfers(),
+            KeyCode::Char('E') => return self.show_last_report(),
+            _ => {}
+        }
         if self.conns.get(&id).is_some_and(|c| c.sftp.is_none()) {
             if k.code == KeyCode::Enter {
                 self.sftp_open(&id);
@@ -233,7 +455,7 @@ impl App {
             ),
             KeyCode::Char('u') => prompt(
                 self,
-                "Local file to upload (or drop a file here)".into(),
+                "Local file or folder to upload (or drop it here)".into(),
                 String::new(),
                 PromptKind::Upload,
             ),
@@ -297,12 +519,20 @@ impl App {
             }
             KeyCode::Char('d') => {
                 if let Some(e) = entry {
-                    match util::safe_local_name(&e.name) {
-                        Some(name) if !e.is_dir => {
-                            let local = std::env::current_dir().unwrap_or_default().join(name);
-                            self.sftp_transfer(&id, false, local, util::join_remote(&cwd, &e.name));
-                        }
-                        _ => self.notify("select a regular file to download", true),
+                    let remote = util::join_remote(&cwd, &e.name);
+                    let name =
+                        util::safe_local_name(&e.name).filter(|n| transfer::safe_component(n));
+                    let Some(name) = name else {
+                        self.notify("this name cannot be used locally", true);
+                        return;
+                    };
+                    let local = std::env::current_dir().unwrap_or_default().join(name);
+                    if !e.is_dir {
+                        self.sftp_transfer(&id, false, local, remote);
+                    } else if local.exists() && !local.is_dir() {
+                        self.notify(format!("{name} already exists and is not a folder"), true);
+                    } else {
+                        self.sftp_tree_transfer(&id, false, local, remote);
                     }
                 }
             }
@@ -388,7 +618,11 @@ impl App {
         match result {
             Ok(true) => {
                 self.notify("saving changes to the server...", false);
-                self.sftp_transfer(id, true, local.clone(), remote);
+                if !self.sftp_transfer(id, true, local.clone(), remote) {
+                    // Keep the edited copy: it is the only one holding the changes.
+                    self.notify(format!("not uploaded, kept in {}", local.display()), true);
+                    return;
+                }
             }
             Ok(false) => self.notify("no change, nothing uploaded", false),
             Err(e) => self.notify(e, true),

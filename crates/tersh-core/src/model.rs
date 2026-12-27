@@ -45,6 +45,9 @@ pub struct Server {
     pub connect_timeout_secs: u64,
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// Name of the server to go through (ProxyJump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
 }
 
 fn default_port() -> u16 {
@@ -71,6 +74,7 @@ impl Server {
             refresh_secs: default_refresh(),
             connect_timeout_secs: default_timeout(),
             auto_reconnect: false,
+            jump: None,
         }
     }
 
@@ -145,6 +149,31 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// The servers to go through to reach `server`, first hop first.
+    pub fn jump_chain(&self, server: &Server) -> Result<Vec<Server>> {
+        let mut chain = Vec::new();
+        let mut seen = vec![server.name.clone()];
+        let mut next = server.jump.clone();
+        while let Some(name) = next {
+            if seen.contains(&name) {
+                return Err(Error::Invalid(format!("jump hosts loop at '{name}'")));
+            }
+            if chain.len() >= 4 {
+                return Err(Error::Invalid("more than 4 jump hosts".into()));
+            }
+            let hop = self
+                .servers
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| Error::Invalid(format!("unknown jump host '{name}'")))?;
+            seen.push(name);
+            next = hop.jump.clone();
+            chain.push(hop.clone());
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
     pub fn load(paths: &Paths) -> Result<Self> {
         let f = paths.servers_file();
         match std::fs::read_to_string(&f) {
@@ -245,5 +274,32 @@ mod tests {
         assert_eq!(back.groups, vec!["prod".to_string()]);
         assert_eq!(back.search("PROD").len(), 1);
         assert!(back.search("zzz").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::*;
+
+    #[test]
+    fn chains_are_ordered_and_loops_refused() {
+        let make = |n: &str, j: Option<&str>| {
+            let mut s = Server::new(n, "h", "u", Auth::Agent);
+            s.jump = j.map(String::from);
+            s
+        };
+        let mut inv = Inventory {
+            servers: vec![make("a", None), make("b", Some("a")), make("c", Some("b"))],
+            ..Default::default()
+        };
+        let names: Vec<String> = inv
+            .jump_chain(&inv.servers[2])
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        inv.servers[0].jump = Some("c".into());
+        assert!(inv.jump_chain(&inv.servers[2]).is_err());
     }
 }

@@ -4,7 +4,10 @@
 pub mod admin;
 pub mod agent;
 pub mod alerts;
+pub mod audit;
 pub mod b64;
+pub mod backup;
+pub mod cast;
 pub mod config;
 pub mod dircmp;
 pub mod discovery;
@@ -16,11 +19,15 @@ pub mod keystore;
 pub mod known_hosts;
 pub mod metrics;
 pub mod model;
+pub mod netguard;
 pub mod paths;
 pub mod plugin;
 pub mod pluginvault;
 pub mod repo;
+pub mod runbook;
+pub mod signing;
 pub mod ssh_config;
+pub mod syncplan;
 pub mod theme;
 pub mod themes_data;
 pub mod tpm;
@@ -31,4 +38,4 @@ pub use error::{Error, Result};
 pub use paths::Paths;
 
 /// Version of the plugin API exposed by this build of Tersh.
-pub const PLUGIN_API_VERSION: &str = "1.0.0";
+pub const PLUGIN_API_VERSION: &str = "1.1.0";

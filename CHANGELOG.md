@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.0.2
+
+### Added
+- Folder upload and download in the SFTP screen (resume, cancel, error list).
+- Fleet runbooks (dry run, confirmation, CSV/JSON export) and scheduled read-only tasks.
+- Folder synchronisation with preview, mirror mode, SHA-256 verification, exclusions, speed limit; transfer queue.
+- Port forwarding (local and SOCKS5), jump hosts (ProxyJump).
+- Hash-chained audit log; terminal recording (asciicast v2), search and replay.
+- Alert delays, groups, resolution, acknowledge, silence, Slack/Discord/ntfy webhooks.
+- Encrypted backup and selective restore; profiles (`--profile`).
+- `tersh plugin new|validate|test|pack|keygen|sign`; Ed25519-signed catalog entries with publisher pinning.
+- Plugin API 1.1: actions on every screen, keys, status bar, panels, Views screen (F9), text overrides.
+
+### Security
+- Control characters can no longer reach the real terminal; pasted escape sequences are removed.
+- Redirects are checked one by one; disguised local addresses and cloud metadata services are refused.
+- Plugin archives: permissions are no longer trusted, file count is limited. Plugins are rate limited, their file writes are confirmed.
+- Vault format TERSH2 stores its key derivation settings (TERSH1 still opens and is upgraded on save).
+- Command output, folder listings and discovery replies are bounded.
+- Release artifacts are attested; installers verify the attestation when the GitHub CLI is signed in.
+- Vulnerable dependencies updated; `cargo deny` in CI.
+
+### Changed
+- A plugin must provide a `usage` text to be installed.
+
+### Fixed
+- The agent view explains itself when no agent is installed, and the agent is detected right after installation.
+- A plugin window is queued instead of refused when another window is open.
+
 ## v1.0.1
 
 ### Added

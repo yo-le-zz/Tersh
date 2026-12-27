@@ -1,6 +1,6 @@
 # Install Tersh on Windows with one command (PowerShell):
 #   irm https://raw.githubusercontent.com/yo-le-zz/Tersh/main/scripts/install.ps1 | iex
-# A specific version:  $env:TERSH_VERSION = "v1.0.1"; irm <url> | iex
+# A specific version:  $env:TERSH_VERSION = "v1.0.2"; irm <url> | iex
 # The download is verified against the SHA256SUMS published with the release.
 $ErrorActionPreference = "Stop"
 $Repo = "yo-le-zz/Tersh"
@@ -32,6 +32,14 @@ try {
     $got = (Get-FileHash "$tmp\$name.zip" -Algorithm SHA256).Hash.ToLower()
     if ($got -ne $want) { throw "Checksum mismatch: the download is corrupted or has been tampered with" }
     Write-Host "Checksum verified."
+
+    if ((Get-Command gh -ErrorAction SilentlyContinue) -and $(gh auth status *> $null; $LASTEXITCODE -eq 0)) {
+        gh attestation verify "$tmp\$name.zip" --repo $Repo *> $null
+        if ($LASTEXITCODE -eq 0) { Write-Host "Signature verified." }
+        elseif ($env:TERSH_SKIP_ATTESTATION -ne "1") { throw "The signed provenance cannot be verified (set TERSH_SKIP_ATTESTATION=1 for releases older than 1.0.2)" }
+    } else {
+        Write-Host "Note: install the GitHub CLI and sign in to also verify the release signature."
+    }
 
     $dest = Join-Path $env:LOCALAPPDATA "Programs\Tersh"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null

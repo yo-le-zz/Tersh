@@ -159,6 +159,10 @@ impl App {
             self.admin_load();
         }
         if self.admin.tab == TAB_AGENT {
+            // The agent may just have been installed or started.
+            if self.conns.get(&id).is_some_and(|c| !c.agent) {
+                self.agent_probe(&id);
+            }
             self.agent_refresh(&id);
         }
     }
@@ -285,6 +289,7 @@ impl App {
 
     pub fn admin_run_planned(&mut self, id: &str, p: admin::Planned) {
         let (title, id2) = (p.description.clone(), id.to_string());
+        self.audit("exec", &self.server_name(id), &p.command);
         self.exec_bg(id, p.command, 30, move |r| match r {
             Ok(o) => Ev::AdminOutput(
                 id2,
@@ -306,6 +311,7 @@ impl App {
         }
         self.admin.hist_idx = None;
         let (title, id2) = (format!("$ {cmd}"), id.to_string());
+        self.audit("exec", &self.server_name(id), &cmd);
         self.exec_bg(id, cmd, 60, move |r| match r {
             Ok(o) => Ev::AdminOutput(
                 id2,
@@ -484,6 +490,7 @@ impl App {
 
     pub fn agent_run(&mut self, id: &str, cmd: String) {
         let (id2, title) = (id.to_string(), "agent".to_string());
+        self.audit("exec", &self.server_name(id), &cmd);
         self.exec_bg(id, cmd, 30, move |r| match r {
             Ok(o) => Ev::AdminOutput(id2, title, format!("{}{}", o.stdout, o.stderr)),
             Err(e) => Ev::Notice(format!("agent: {e}"), true),

@@ -1,6 +1,7 @@
 //! Application state, event handling and the Servers screen.
 //! Feature areas live in sibling modules (`admin`, `files`, `plug`, `settings`).
 
+use crate::contrib::Action;
 use crate::term;
 use crate::util;
 use crate::util_more::{dropped_paths, key_spec_of};
@@ -8,8 +9,9 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tersh_core::admin::{Caps, Module, Planned, Table};
@@ -28,6 +30,7 @@ use tersh_core::{keystore, ssh_config, tpm, Paths};
 use tersh_net::{Offer, Preview};
 use tersh_plugin::{Installed, PluginCall, PluginHandle, Store};
 use tersh_ssh::sftp::RemoteEntry;
+use tersh_ssh::transfer::TreeReport;
 use tersh_ssh::{AuthSecrets, ExecOutput, Session, SftpSession, ShellCmd, ShellEvent, SshError};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -44,10 +47,11 @@ pub enum Screen {
     Plugins,
     Themes,
     Settings,
+    Views,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 8] = [
+    pub const ALL: [Screen; 9] = [
         Screen::Servers,
         Screen::Dashboard,
         Screen::Sftp,
@@ -56,6 +60,7 @@ impl Screen {
         Screen::Plugins,
         Screen::Themes,
         Screen::Settings,
+        Screen::Views,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -67,6 +72,7 @@ impl Screen {
             Screen::Plugins => "Plugins",
             Screen::Themes => "Themes",
             Screen::Settings => "Settings",
+            Screen::Views => "Views",
         }
     }
     pub fn slug(self) -> &'static str {
@@ -79,6 +85,7 @@ impl Screen {
             Screen::Plugins => "plugins",
             Screen::Themes => "themes",
             Screen::Settings => "settings",
+            Screen::Views => "views",
         }
     }
     pub fn from_slug(s: &str) -> Option<Screen> {
@@ -101,6 +108,18 @@ pub enum Ev {
     SftpErr(String, String),
     Progress(String, u64, u64),
     TransferDone(String, Result<u64, String>),
+    /// Status text of a running folder transfer (label, "n/m files · current").
+    TreeNote(String, String),
+    TreeDone(String, TreeReport),
+    Runbook(String, Vec<tersh_core::runbook::Row>, bool),
+    SyncPlanned(
+        String,
+        tersh_ssh::sync::Job,
+        Box<tersh_core::syncplan::Plan>,
+        bool,
+    ),
+    SyncDone(String, tersh_ssh::sync::Outcome),
+    TunnelUp(String, tersh_ssh::tunnel::Tunnel),
     AdminCaps(String, Caps),
     AdminTable(String, Module, Result<Table, String>),
     AdminOutput(String, String, String),
@@ -174,6 +193,8 @@ pub enum ConfirmAction {
     DeleteServer(String),
     DeleteRemote(String, String, bool),
     Admin(String, Planned),
+    PluginWrite,
+    Tool,
     FreeCommand(String, String),
     AgentInstall(String),
     AgentCommand(String, String),
@@ -205,6 +226,7 @@ pub enum PromptKind {
     ScanSubnet,
     MakerHex,
     MakerSave,
+    Tool(crate::features::Tool),
 }
 
 #[derive(Clone)]
@@ -222,12 +244,16 @@ pub enum PalAction {
     ThemeMaker,
     History,
     Workspaces,
+    Tool(crate::features::Tool),
     PluginCommand(String, String),
+    PluginAction(String, String),
     SftpAction(String, String),
     AdminTab(usize),
 }
 
 pub enum Modal {
+    /// A recording being played (state in `App::replay`).
+    Replay,
     None,
     Form(Form),
     Passphrase {
@@ -308,7 +334,12 @@ pub struct Notice {
 pub struct PluginUi {
     pub commands: Vec<(String, String, String)>,
     pub views: BTreeMap<(String, String), (String, String, Vec<f64>)>,
-    pub panels: BTreeMap<(String, String), (String, String)>,
+    /// (plugin, panel) -> (title, text, screen).
+    pub panels: BTreeMap<(String, String), (String, String, String)>,
+    pub actions: Vec<Action>,
+    pub status: BTreeMap<String, String>,
+    /// slot -> (plugin, text).
+    pub overrides: BTreeMap<String, (String, String)>,
     pub sftp_actions: Vec<(String, String, String)>,
     pub admin_tools: Vec<(String, String, String, String)>,
     pub exposed: Vec<(String, String)>,
@@ -340,6 +371,25 @@ pub struct App {
     pub tab_hits: Vec<(Rect, Screen)>,
     pub alerting: HashSet<(String, Metric)>,
     pub transfers: BTreeMap<String, (u64, u64)>,
+    /// Cancel flag and destination of every running transfer, by label.
+    pub tree_cancels: BTreeMap<String, (Arc<AtomicBool>, String)>,
+    pub transfer_notes: BTreeMap<String, String>,
+    /// Errors of the last folder transfer that had some (title, lines).
+    pub last_report: Option<(String, Vec<String>)>,
+    pub audit: std::sync::Mutex<tersh_core::audit::Log>,
+    pub pending_tool: Option<crate::features::PendingTool>,
+    pub last_rows: Vec<tersh_core::runbook::Row>,
+    /// Open forwards by local port, with the id of their server.
+    pub tunnels: BTreeMap<u16, (String, tersh_ssh::tunnel::Tunnel)>,
+    pub recorders: HashMap<String, tersh_core::cast::Recorder>,
+    pub replay: Option<crate::features::Replay>,
+    pub alerts: tersh_core::alerts::Engine,
+    pub task_runs: HashMap<usize, u64>,
+    pub last_tick: u64,
+    /// At most two large transfers at a time; the others wait.
+    pub transfer_slots: Arc<tokio::sync::Semaphore>,
+    /// Set after a restore: settings in memory must not overwrite the files.
+    pub frozen: bool,
     pub pending_host_retry: Option<String>,
     pub keys: BTreeMap<String, KeySpec>,
     pub reconnects: HashMap<String, u32>,
@@ -357,10 +407,15 @@ pub struct App {
     pub catalog_errors: Vec<String>,
     pub catalog_loading: bool,
     pub settings_sel: usize,
+    pub views_sel: usize,
     pub dirty: bool,
     pub plugin_cache: Vec<Installed>,
     pub pending_dialog: Option<(oneshot::Sender<HostMessage>, DialogKind)>,
     pub ask_answer: Option<String>,
+    /// Plugin windows waiting for the current dialog to close.
+    pub text_queue: VecDeque<(String, String, oneshot::Sender<HostMessage>)>,
+    /// A plugin file write waiting for the user's confirmation.
+    pub pending_write: Option<crate::plugapi::PendingWrite>,
     pub maker: Option<crate::maker::Maker>,
     pub preview_theme: Option<Theme>,
     pub announced: HashMap<(String, u16), String>,
@@ -382,6 +437,7 @@ impl App {
 
     pub fn with_paths(rt: Handle, paths: Paths) -> Result<Self, String> {
         paths.ensure().map_err(|e| e.to_string())?;
+        let audit_log = tersh_core::audit::Log::open(&paths.data_dir.join("audit.log"));
         // Built-in plugins: write their manifests (disabled until the user enables them).
         tersh_plugins::install_bundled(&paths.plugins_dir())
             .map_err(|e| format!("cannot install built-in plugins: {e}"))?;
@@ -426,6 +482,20 @@ impl App {
             tab_hits: Vec::new(),
             alerting: HashSet::new(),
             transfers: BTreeMap::new(),
+            tree_cancels: BTreeMap::new(),
+            transfer_notes: BTreeMap::new(),
+            last_report: None,
+            audit: std::sync::Mutex::new(audit_log),
+            pending_tool: None,
+            last_rows: Vec::new(),
+            tunnels: BTreeMap::new(),
+            recorders: HashMap::new(),
+            replay: None,
+            alerts: Default::default(),
+            task_runs: HashMap::new(),
+            last_tick: 0,
+            transfer_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            frozen: false,
             pending_host_retry: None,
             keys,
             reconnects: HashMap::new(),
@@ -437,6 +507,9 @@ impl App {
                 commands: vec![],
                 views: BTreeMap::new(),
                 panels: BTreeMap::new(),
+                actions: vec![],
+                status: BTreeMap::new(),
+                overrides: BTreeMap::new(),
                 sftp_actions: vec![],
                 admin_tools: vec![],
                 exposed: vec![],
@@ -450,10 +523,13 @@ impl App {
             catalog_errors: vec![],
             catalog_loading: false,
             settings_sel: 0,
+            views_sel: 0,
             dirty: true,
             plugin_cache: Vec::new(),
             pending_dialog: None,
             ask_answer: None,
+            text_queue: VecDeque::new(),
+            pending_write: None,
             maker: None,
             preview_theme: None,
             announced: HashMap::new(),
@@ -494,12 +570,18 @@ impl App {
     }
 
     pub fn save_config(&mut self) {
+        if self.frozen {
+            return;
+        }
         if let Err(e) = self.config.save(&self.paths) {
             self.notify(format!("cannot save settings: {e}"), true);
         }
     }
 
     pub fn save_inventory(&mut self) {
+        if self.frozen {
+            return;
+        }
         if let Err(e) = self.inventory.save(&self.paths) {
             self.notify(format!("cannot save servers: {e}"), true);
         }
@@ -627,6 +709,7 @@ impl App {
             self.dirty = true;
             self.on_plugin_call(call);
         }
+        self.tick();
     }
 
     fn on_event(&mut self, ev: Ev) {
@@ -654,6 +737,12 @@ impl App {
                 }
             }
             Ev::ShellData(id, bytes) => {
+                if let Some(r) = self.recorders.get_mut(&id) {
+                    if !r.output(&bytes) {
+                        self.recorders.remove(&id);
+                        self.notify("recording stopped: size limit or disk error", true);
+                    }
+                }
                 if let Some(s) = self.conns.get_mut(&id).and_then(|c| c.shell.as_mut()) {
                     s.parser.process(&bytes);
                 }
@@ -691,8 +780,16 @@ impl App {
             Ev::Progress(label, d, t) => {
                 self.transfers.insert(label, (d, t));
             }
+            Ev::TreeNote(label, note) => {
+                self.transfer_notes.insert(label, note);
+            }
+            Ev::TreeDone(label, report) => self.on_tree_done(label, report),
+            Ev::Runbook(name, rows, scheduled) => self.on_runbook(name, rows, scheduled),
+            Ev::SyncPlanned(id, job, plan, mirror) => self.on_sync_planned(id, job, plan, mirror),
+            Ev::SyncDone(label, o) => self.on_sync_done(label, o),
+            Ev::TunnelUp(id, t) => self.on_tunnel_up(id, t),
             Ev::TransferDone(label, res) => {
-                self.transfers.remove(&label);
+                self.transfer_finished(&label);
                 match res {
                     Ok(n) => self.notify(
                         format!(
@@ -810,6 +907,8 @@ impl App {
         self.active = Some(id.clone());
         self.goto(Screen::Dashboard);
         self.agent_probe(&id);
+        self.audit("connect", &server.name, &server.address());
+        self.auto_tunnels(&id);
         self.plugin_event(
             "server_connected",
             serde_json::json!({ "id": id, "name": server.name }),
@@ -869,7 +968,9 @@ impl App {
 
     /// A connection was lost: clean up, then retry with backoff when enabled.
     fn on_lost(&mut self, id: String) {
+        self.forget_connection(&id);
         if let Some(c) = self.conns.remove(&id) {
+            self.audit("connection-lost", &c.server.name, "");
             c.live.task.abort();
             self.notify(format!("{} disconnected", c.server.name), true);
             self.plugin_event(
@@ -923,23 +1024,40 @@ impl App {
         let dt = c.server.refresh_secs as f64;
         let derived = metrics::derive(c.live.snap.as_ref(), &snap, dt);
         c.live.history.push(&derived);
-        let triggered = alerts::evaluate(&rules, &derived, &snap);
-        let name = c.server.name.clone();
+        let (name, group) = (c.server.name.clone(), c.server.group.clone());
+        let changes = self.alerts.update(
+            &id,
+            group.as_deref(),
+            &rules,
+            &derived,
+            &snap,
+            tersh_core::history::now(),
+        );
         c.live.derived = derived;
         c.live.snap = Some(snap);
         c.live.error = None;
-        let now: HashSet<Metric> = triggered.iter().map(|a| a.metric).collect();
-        for a in triggered {
-            if self.alerting.insert((id.clone(), a.metric)) {
-                let text = format!(
-                    "ALERT {name}: {:?} at {:.0} (threshold {:.0})",
-                    a.metric, a.value, a.threshold
-                );
-                self.plugin_event("alert", serde_json::json!({ "server": name, "metric": format!("{:?}", a.metric), "value": a.value }));
-                self.notify(text, true);
-            }
+        for change in changes {
+            let text = match change {
+                alerts::Change::Fired(a, critical) => {
+                    self.alerting.insert((id.clone(), a.metric));
+                    self.plugin_event("alert", serde_json::json!({ "server": name, "metric": format!("{:?}", a.metric), "value": a.value }));
+                    format!(
+                        "{} {name}: {:?} at {:.0} (threshold {:.0})",
+                        if critical { "CRITICAL" } else { "WARNING" },
+                        a.metric,
+                        a.value,
+                        a.threshold
+                    )
+                }
+                alerts::Change::Resolved(metric) => {
+                    self.alerting.remove(&(id.clone(), metric));
+                    format!("resolved {name}: {metric:?}")
+                }
+            };
+            self.audit("alert", &name, &text);
+            self.send_webhooks(&text);
+            self.notify(text, true);
         }
-        self.alerting.retain(|(i, m)| i != &id || now.contains(m));
     }
 
     /// Polls one server. With the Tersh agent, one cheap `query 1` returns rich data;
@@ -1072,7 +1190,12 @@ impl App {
             self.goto(Screen::Dashboard);
             return;
         }
-        if Self::needs_vault(&server) && self.vault.is_none() && !self.try_auto_unlock() {
+        let chain = match self.inventory.jump_chain(&server) {
+            Ok(c) => c,
+            Err(e) => return self.notify(e.to_string(), true),
+        };
+        let locked = Self::needs_vault(&server) || chain.iter().any(Self::needs_vault);
+        if locked && self.vault.is_none() && !self.try_auto_unlock() {
             if self.reconnects.contains_key(id) {
                 self.notify(
                     format!("{}: vault is locked, reconnect manually", server.name),
@@ -1089,6 +1212,37 @@ impl App {
             };
             return;
         }
+        let hops: Vec<(Server, AuthSecrets)> = chain
+            .into_iter()
+            .chain(std::iter::once(server.clone()))
+            .map(|s| {
+                let secrets = self.secrets_for(&s);
+                (s, secrets)
+            })
+            .collect();
+        self.notify(format!("connecting to {}...", server.address()), false);
+        let (known, tx) = (self.known.clone(), self.tx.clone());
+        self.rt.spawn(async move {
+            let mut via = None;
+            let mut result = Err(SshError::Connect("nothing to connect to".into()));
+            for (hop, secrets) in &hops {
+                if let Ok(s) = result {
+                    via = Some(Arc::new(s));
+                }
+                result = Session::connect_via(via.clone(), hop, secrets, &known).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+            let ev = match result {
+                Ok(s) => Ev::Connected(server.id.clone(), Arc::new(s)),
+                Err(e) => Ev::ConnectFailed(server.id.clone(), e),
+            };
+            let _ = tx.send(ev);
+        });
+    }
+
+    fn secrets_for(&self, server: &Server) -> AuthSecrets {
         let mut secrets = AuthSecrets::default();
         if let Some(v) = &self.vault {
             match &server.auth {
@@ -1104,20 +1258,14 @@ impl App {
                 _ => {}
             }
         }
-        self.notify(format!("connecting to {}...", server.address()), false);
-        let (known, tx) = (self.known.clone(), self.tx.clone());
-        self.rt.spawn(async move {
-            let ev = match Session::connect(&server, &secrets, &known).await {
-                Ok(s) => Ev::Connected(server.id.clone(), Arc::new(s)),
-                Err(e) => Ev::ConnectFailed(server.id.clone(), e),
-            };
-            let _ = tx.send(ev);
-        });
+        secrets
     }
 
     pub fn disconnect(&mut self, id: &str) {
         self.reconnects.remove(id);
+        self.forget_connection(id);
         if let Some(c) = self.conns.remove(id) {
+            self.audit("disconnect", &c.server.name, "");
             c.live.task.abort();
             if let Some(tx) = c.shell.and_then(|s| s.tx) {
                 let _ = tx.send(ShellCmd::Close);
@@ -1185,6 +1333,11 @@ impl App {
 
     pub fn on_paste(&mut self, text: String) {
         self.dirty = true;
+        // Pasted escape sequences could end the bracketed paste and be typed as commands.
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            .collect();
         match &mut self.modal {
             Modal::Prompt { input, .. } => {
                 input.push_str(text.trim());
@@ -1220,10 +1373,10 @@ impl App {
                 // A file dropped on the terminal window arrives as a pasted path.
                 let files: Vec<_> = dropped_paths(&text)
                     .into_iter()
-                    .filter(|p| p.is_file())
+                    .filter(|p| p.is_file() || p.is_dir())
                     .collect();
                 if files.is_empty() {
-                    self.notify("pasted text is not a file path", true);
+                    self.notify("pasted text is not a file or folder path", true);
                 } else {
                     for f in files {
                         self.upload_local(f);
@@ -1304,6 +1457,7 @@ impl App {
                 }
             }
             Screen::Settings => crate::settings::rows(self).len(),
+            Screen::Views => self.plugin_ui.views.len(),
             _ => 0,
         };
         if n == 0 {
@@ -1322,6 +1476,7 @@ impl App {
                 }
             }
             Screen::Settings => self.settings_sel = clamp(self.settings_sel),
+            Screen::Views => self.views_sel = clamp(self.views_sel),
             Screen::Sftp => {
                 if let Some(s) = self
                     .active
@@ -1363,8 +1518,17 @@ impl App {
             self.maker_key(k);
             return;
         }
-        if let KeyCode::F(n @ 1..=8) = k.code {
-            self.goto(Screen::ALL[n as usize - 1]);
+        // F9 and F10 stay with the shell in the terminal (htop, mc use them).
+        let shell = self.screen == Screen::Terminal;
+        match k.code {
+            KeyCode::F(n @ 1..=8) => return self.goto(Screen::ALL[n as usize - 1]),
+            KeyCode::F(9) if !shell => return self.goto(Screen::Views),
+            KeyCode::F(10) if !shell => return self.open_actions(),
+            // The palette is not reachable from the shell, recording must be.
+            KeyCode::F(12) => return self.tool(crate::features::Tool::Record),
+            _ => {}
+        }
+        if self.plugin_key(&k) {
             return;
         }
         if self.screen == Screen::Terminal {
@@ -1388,6 +1552,8 @@ impl App {
                 input: String::new(),
                 sel: 0,
             };
+        } else if self.is(&k, "actions") {
+            self.open_actions();
         } else if self.is(&k, "next_screen") {
             self.cycle_screen(1);
         } else if self.is(&k, "prev_screen") {
@@ -1405,7 +1571,7 @@ impl App {
                 Screen::Plugins => self.plugins_key(k),
                 Screen::Themes => self.themes_key(k),
                 Screen::Settings => self.settings_key(k),
-                Screen::Terminal => {}
+                Screen::Terminal | Screen::Views => {}
             }
         }
     }
@@ -1673,6 +1839,14 @@ impl App {
 
     fn dashboard_key(&mut self, k: KeyEvent) {
         if k.code == KeyCode::Char('x') {
+            let has_agent = self.active_conn().is_some_and(|c| c.agent_ext.is_some());
+            if !self.ext_view && !has_agent {
+                self.notify(
+                    "no agent data: install the Tersh agent in Admin (F5) > Agent",
+                    false,
+                );
+                return;
+            }
             self.ext_view = !self.ext_view;
             return;
         }
@@ -2122,6 +2296,13 @@ impl App {
                     };
                 }
             }
+            Modal::Replay => {
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    self.replay = None;
+                } else {
+                    self.modal = Modal::Replay;
+                }
+            }
             Modal::Prompt {
                 title,
                 mut input,
@@ -2136,7 +2317,10 @@ impl App {
                     input.push(c);
                     self.modal = Modal::Prompt { title, input, kind };
                 }
-                KeyCode::Enter => self.run_prompt(kind, input),
+                KeyCode::Enter => match kind {
+                    PromptKind::Tool(t) => self.tool_run(t, input),
+                    kind => self.run_prompt(kind, input),
+                },
                 _ => self.modal = Modal::Prompt { title, input, kind },
             },
             Modal::Palette { mut input, mut sel } => {
@@ -2208,7 +2392,15 @@ impl App {
                     self.modal = Modal::PluginPerms { id, perms, sel };
                 }
                 KeyCode::Enter => {
-                    self.enable_plugin(&id, perms.iter().filter(|p| p.1).map(|p| p.0).collect())
+                    self.enable_plugin(&id, perms.iter().filter(|p| p.1).map(|p| p.0).collect());
+                    // Explain how to use it right away.
+                    if self
+                        .plugin_cache
+                        .iter()
+                        .any(|p| p.manifest.id == id && p.enabled)
+                    {
+                        self.show_usage(&id);
+                    }
                 }
                 _ => self.modal = Modal::PluginPerms { id, perms, sel },
             },
@@ -2290,6 +2482,8 @@ impl App {
             ConfirmAction::AgentCommand(id, cmd) => self.agent_run(&id, cmd),
             ConfirmAction::UninstallPlugin(id) => self.uninstall_plugin(&id),
             ConfirmAction::EnableBundled => self.enable_all_bundled(),
+            ConfirmAction::PluginWrite => self.run_plugin_write(),
+            ConfirmAction::Tool => self.run_pending_tool(),
             ConfirmAction::RemoveRepo(i) => {
                 if self.config.repositories.get(i).is_some_and(|r| !r.official) {
                     self.config.repositories.remove(i);
@@ -2305,6 +2499,8 @@ impl App {
             return;
         }
         match kind {
+            // Handled where the input is validated.
+            PromptKind::Tool(t) => self.tool_run(t, input),
             PromptKind::Mkdir
             | PromptKind::Upload
             | PromptKind::Rename(_)
@@ -2385,6 +2581,17 @@ impl App {
                 self.save_config();
             }
             PromptKind::Rebind(action) => {
+                if action.contains('/') {
+                    if input.is_empty() {
+                        self.config.plugin_keys.remove(&action);
+                    } else if let Err(e) = KeySpec::parse(&input) {
+                        return self.notify(e.to_string(), true);
+                    } else {
+                        self.config.plugin_keys.insert(action.clone(), input);
+                    }
+                    self.save_config();
+                    return self.notify(format!("'{action}' rebound"), false);
+                }
                 let mut ov = self.config.keybindings.clone();
                 ov.insert(action.clone(), input);
                 match keybindings::resolve(&ov) {
@@ -2456,6 +2663,8 @@ impl App {
                 self.send_plugin_event(&p, "command", data);
             }
             PalAction::SftpAction(p, n) => self.run_sftp_action(&p, &n),
+            PalAction::PluginAction(p, n) => self.run_action(&p, &n),
+            PalAction::Tool(t) => self.tool(t),
             PalAction::AdminTab(i) => {
                 self.admin.tab = i;
                 self.goto(Screen::Admin);
@@ -2481,4 +2690,4 @@ pub fn copy_to_clipboard(text: &str) {
     let _ = out.flush();
 }
 
-const WELCOME: &str = "Welcome to Tersh.\n\n  a  add a server        i  import ~/.ssh/config\n  Enter  connect         /  search servers\n  Ctrl+P command palette F1-F8 switch screens\n  ?  help for the current screen\n\nHost keys are always verified: unknown or changed keys need your explicit confirmation.\nPasswords live in an encrypted vault, never in the configuration files.\nEverything is configurable from the Settings screen (F8).\n\nPress any key to continue.";
+const WELCOME: &str = "Welcome to Tersh.\n\n  a  add a server        i  import ~/.ssh/config\n  Enter  connect         /  search servers\n  Ctrl+P command palette F1-F9 switch screens\n  ?  help for the current screen\n\nHost keys are always verified: unknown or changed keys need your explicit confirmation.\nPasswords live in an encrypted vault, never in the configuration files.\nEverything is configurable from the Settings screen (F8).\n\nPress any key to continue.";

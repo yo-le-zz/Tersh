@@ -84,3 +84,7 @@ Plugins live in the `plugins` folder of the data directory. In the Plugins scree
 ## Isolation: what it does and does not give you
 
 Separate process, cleared environment, working directory inside the plugin folder, permission gate on every request, size-limited messages, hello timeout. It is **not** an OS sandbox: a plugin is still a program running with your user rights. Only install plugins you trust. Unofficial repositories are flagged UNVERIFIED and need an explicit capital `Y`.
+
+## Usage text and interface contributions
+
+See [the plugin API guide](guide/10-plugin-api.md): the `usage` field is required, and API 1.1 adds `add_action`, `set_status`, `add_panel` on any screen, `ui_override` and `set_keybinding`. The `examples/plugins/hello` plugin shows an action with a key.

@@ -381,6 +381,63 @@ pub fn plugins_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
     }
 }
 
+pub fn views(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
+    let views: Vec<_> = app.plugin_ui.views.iter().collect();
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(30), Constraint::Min(10)])
+        .split(area);
+    let sel = app.views_sel.min(views.len().saturating_sub(1));
+    let names: Vec<Line> = views
+        .iter()
+        .enumerate()
+        .skip(sel.saturating_sub(usize::from(cols[0].height.saturating_sub(3))))
+        .map(|(i, ((owner, _), (title, _, _)))| {
+            let mark = if i == sel { "> " } else { "  " };
+            Line::from(crate::contrib::clean(
+                &format!("{mark}{title} ({owner})"),
+                80,
+            ))
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(names).block(block(" Plugin views ", p)),
+        cols[0],
+    );
+    let (text, series) = match views.get(sel) {
+        Some((_, (_, text, series))) => (
+            crate::contrib::clean(text, 20_000),
+            series.iter().map(|v| v.max(0.0) as u64).collect(),
+        ),
+        None => (
+            "No plugin has published a view yet.".to_string(),
+            Vec::new(),
+        ),
+    };
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(if series.is_empty() { 0 } else { 6 }),
+        ])
+        .split(cols[1]);
+    f.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(block(" View ", p)),
+        parts[0],
+    );
+    if !series.is_empty() {
+        f.render_widget(
+            Sparkline::default()
+                .data(series)
+                .style(Style::default().fg(p.accent))
+                .block(block(" Graph ", p)),
+            parts[1],
+        );
+    }
+}
+
 fn catalog_view(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
     let parts = Layout::default()
         .direction(Direction::Vertical)
@@ -551,13 +608,17 @@ pub fn help_lines(app: &App) -> Vec<Line<'static>> {
     let screen = match app.screen {
         Screen::Servers => "Servers: a add · i import ssh config · Enter connect · s disconnect · t terminal · o sftp · m admin\n  f favorite · r auto-reconnect · d delete · h history · w workspaces · W add/remove in workspace · < > resize",
         Screen::Dashboard => "Dashboard: + / - refresh · n next server · c comparison table. Alerts are set in Settings.",
-        Screen::Sftp => "SFTP: Enter open · Bksp up · d download · u upload · e edit · x delete · n mkdir · m rename\n  c copy · M move · p chmod · f find · C compare · drop a file on the window to upload it",
+        Screen::Sftp => "SFTP: Enter open · Bksp up · d download · u upload · e edit · x delete · n mkdir · m rename\n  c copy · M move · p chmod · f find · C compare · X cancel transfers · E last errors\\n  d/u work on folders too · drop a file or folder on the window to upload it",
         Screen::Terminal => "Terminal: every key goes to the remote shell. Shift+PgUp/PgDn scroll, drag with the mouse to copy,\n  paste with your terminal's paste shortcut. F1-F8 leave the terminal.",
         Screen::Admin => "Admin: PgUp/PgDn change module · r refresh · / filter · actions are listed in each module title\n  Shell: Enter run (destructive commands ask first) · Ctrl+G guided commands · Ctrl+T plugin tools",
         Screen::Plugins => "Plugins: Enter enable (choose permissions) / disable · A enable all built-in · x uninstall · r restart · c catalog",
         Screen::Themes => "Themes: Enter apply · c catalog · i import · e export · x remove",
         Screen::Settings => "Settings: everything is configurable here, including key bindings and repositories.",
+        Screen::Views => "Views: views published by plugins · ↑/↓ choose a view",
     };
+    let screen = app
+        .override_text(&format!("help.{}", app.screen.slug()))
+        .unwrap_or(screen);
     let mut v: Vec<Line> = screen.lines().map(|l| Line::from(l.to_string())).collect();
     v.push(Line::from(""));
     v.push(Line::from("Global key bindings (change them in Settings):"));
@@ -662,8 +723,26 @@ pub fn modal(f: &mut Frame, app: &App, area: Rect, p: &Pal) {
             l.push(Line::styled("y = yes · any other key = no", muted(p)));
             popup(f, area, "Confirm", l, p, p.warn);
         }
+        Modal::Replay => {
+            if let Some(r) = &app.replay {
+                let screen = r.parser.screen();
+                let lines: Vec<Line> = screen
+                    .rows(0, screen.size().1)
+                    .take(usize::from(area.height.saturating_sub(4)))
+                    .map(Line::from)
+                    .collect();
+                let state = if r.next >= r.cast.events.len() {
+                    "finished · Esc closes"
+                } else {
+                    "playing · Esc closes"
+                };
+                popup(f, area, state, lines, p, p.accent);
+            }
+        }
         Modal::Prompt { title, input, kind } => {
-            let shown = if matches!(kind, crate::app::PromptKind::PluginAsk(true)) {
+            let shown = if matches!(kind, crate::app::PromptKind::PluginAsk(true))
+                || matches!(kind, crate::app::PromptKind::Tool(t) if t.secret())
+            {
                 "•".repeat(input.chars().count())
             } else {
                 input.clone()

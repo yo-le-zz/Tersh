@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub const PORT: u16 = 47474;
 pub const PROBE: &[u8] = b"TERSH-DISCOVER/1";
 const MAX_REPLY: usize = 2048;
+const MAX_DEVICES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
@@ -32,6 +33,19 @@ pub struct Info {
 pub struct Device {
     pub addr: IpAddr,
     pub info: Info,
+}
+
+impl Info {
+    /// Everything here comes from an unauthenticated datagram: bound and clean it.
+    pub fn tidy(&mut self) {
+        let cut = |s: &mut String, max: usize| {
+            *s = s.chars().filter(|c| !c.is_control()).take(max).collect();
+        };
+        cut(&mut self.name, 64);
+        cut(&mut self.os, 64);
+        cut(&mut self.agent, 32);
+        cut(&mut self.hostkey, 100);
+    }
 }
 
 /// Loopback, RFC 1918, link-local and IPv6 unique-local/link-local addresses.
@@ -103,8 +117,9 @@ pub fn probe(targets: &[SocketAddr], wait: Duration) -> Vec<Device> {
         if !is_private(&src.ip()) {
             continue;
         }
-        if let Ok(info) = serde_json::from_slice::<Info>(&buf[..n]) {
-            if !found.iter().any(|d| d.addr == src.ip()) {
+        if let Ok(mut info) = serde_json::from_slice::<Info>(&buf[..n]) {
+            info.tidy();
+            if found.len() < MAX_DEVICES && !found.iter().any(|d| d.addr == src.ip()) {
                 found.push(Device {
                     addr: src.ip(),
                     info,

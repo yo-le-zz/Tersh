@@ -4,6 +4,9 @@
 pub mod error;
 pub mod session;
 pub mod sftp;
+pub mod sync;
+pub mod transfer;
+pub mod tunnel;
 
 pub use error::SshError;
 pub use session::{AuthSecrets, ExecOutput, Session};

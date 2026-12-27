@@ -18,6 +18,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("connect", "enter", "connect to the selected server"),
     ("move_up", "k", "move up"),
     ("move_down", "j", "move down"),
+    ("actions", ".", "plugin actions of this screen (also F10)"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

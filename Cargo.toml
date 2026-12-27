@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/tersh-core", "crates/tersh-ssh", "crates/tersh-plugin", "crates/tersh-plugins", "crates/tersh-net", "crates/tersh-agent", "crates/tersh-tui"]
+members = ["crates/tersh-core", "crates/tersh-ssh", "crates/tersh-plugin", "crates/tersh-plugins", "crates/tersh-net", "crates/tersh-agent", "crates/tersh-tui", "crates/tersh-testutil"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 authors = ["yolezz"]
 license = "MIT"
